@@ -302,6 +302,7 @@ static int last_series1;          /* lens series + 1, 0 = not known yet */
 #define fw_mn_setentry    ((int (*)(void *, u8 *))0x404DB040)
 #define fw_set16          ((void (*)(u8 *, int, u32))0x405B2118)   /* entry: u16 part i = v */
 static int mn_series1;      /* LensType byte 0 + 1 of the last MakerNote written, 0 = none yet */
+static void fz_snap(u8 *entry);
 static u8 mismatch_new;     /* set when a picture shows a lens that doesn't fit the profile type */
 static int profile_mismatch(void);
 static int mn_setentry_hook(void *self, u8 *entry)
@@ -317,6 +318,7 @@ static int mn_setentry_hook(void *self, u8 *entry)
         if (*(u16 *)d == 0 && cur_lens >= 0 && cur_f && lenses[cur_lens].type != 'A')
             fw_set16(entry, 0, cur_f);
     }
+    if (entry && *(volatile u16 *)(entry + 4) == 0x0224) fz_snap(entry);   /* AF info: focuszoom */
     if (entry && *(volatile u16 *)(entry + 4) == 0x3F) {     /* LensType: 2 bytes, part 0 = series */
         mn_series1 = (int)(fw_entry_get(entry, 0) & 0xFF) + 1;
         if (profile_mismatch()) mismatch_new = 1;
@@ -701,6 +703,50 @@ static void rear_dial_step(void)
 }
 
 
+/* ---- focuszoom: the instant-review zoom opens at the focus point ----
+ * MakerNote 0x0224 (written per shot by 0x404D8CAC, 64 bytes): [3] = 1 for a Live View shot,
+ * u16 LE at [6..17] = 720, 480, w, h, x, y = contrast-AF frame in a 720 x 480 grid. We keep the last
+ * one. The review screen (ImageViewMode, vtable 0x40D6A848) starts a zoom from the full view with
+ * op 0xA of 0x406E5DCC, which sets the centre +0x90/+0x92 (u16, image pixels) to W/2, H/2
+ * (W +0x6A, H +0x6C); at 0x406E5EC4 we jump to our own centre instead and continue at 0x406E5F14
+ * (render; it clamps the centre itself). Viewfinder shots: centre as before (for now). */
+static struct { u8 valid, lv; u16 fw, fh, w, h, x, y; } fz;
+static void fz_snap(u8 *entry)
+{
+    u8 *d = *(u8 **)(entry + 0x10) ? *(u8 **)(entry + 0x10) : entry + 0xC;
+    if (*(volatile u32 *)(entry + 8) < 18) { fz.valid = 0; return; }
+    fz.lv = d[3];
+    fz.fw = (u16)(d[6] | d[7] << 8);   fz.fh = (u16)(d[8] | d[9] << 8);
+    fz.w  = (u16)(d[10] | d[11] << 8); fz.h  = (u16)(d[12] | d[13] << 8);
+    fz.x  = (u16)(d[14] | d[15] << 8); fz.y  = (u16)(d[16] | d[17] << 8);
+    fz.valid = 1;
+}
+static u32 udiv(u32 n, u32 d)          /* no divide instruction on the Cortex-A9 */
+{
+    u32 q = 0, b;
+    if (!d) return 0;
+    for (b = 32; b-- > 0;) if ((n >> b) >= d) { n -= d << b; q |= 1u << b; }
+    return q;
+}
+__attribute__((used)) static void fz_centre(u8 *ivm)
+{
+    u32 iw = *(volatile u16 *)(ivm + 0x6A), ih = *(volatile u16 *)(ivm + 0x6C), cx = iw / 2, cy = ih / 2;
+    if (fz.valid && fz.lv == 1 && fz.fw && fz.fh && fz.w && fz.h &&
+        fz.x + fz.w <= fz.fw && fz.y + fz.h <= fz.fh) {
+        cx = udiv((2u * fz.x + fz.w) * iw, 2u * fz.fw);
+        cy = udiv((2u * fz.y + fz.h) * ih, 2u * fz.fh);
+    }
+    *(volatile u16 *)(ivm + 0x90) = (u16)cx;
+    *(volatile u16 *)(ivm + 0x92) = (u16)cy;
+}
+__attribute__((naked, used)) static void fz_review_stub(void)
+{
+    __asm__ volatile("mov r0, r4\n"
+                     "bl fz_centre\n"
+                     "ldr pc, =0x406E5F14\n"
+                     ".ltorg\n");
+}
+
 /* ---- Av exposure: the release request PermitMirrorUp 0x40560F74(drive, av, a2, a3, a4, a5, tv, ...)
  * (only caller 0x402625C0). av -> drive+0x138 = stop-down value for the lens (Av with a lens without
  * A position sends 0 = stay open; M sends 0x48 = lever fully released); tv = 8 x APEX + 68. */
@@ -814,6 +860,7 @@ int k1poll(int argc, char **argv)
         if (!e) e = bl_patch(0x402625C0, 0x40560F74u, (u32)&pmu_wrap);
         if (!e) e = bl_patch(0x40563690, 0x40563370u, (u32)&tv_count_wrap);
         if (!e) e = bl_patch(0x4062C844, 0x40631FB4u, (u32)&tv_disp_wrap);
+        if (!e) e = call_patch(0x406E5EC4, 0xE1D406BCu /* ldrh r0,[r4,#0x6c] */, (u32)&fz_review_stub, 0);
         hooks_on = 1;
         if (e) msg = e;
     }
