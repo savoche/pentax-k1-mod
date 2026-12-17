@@ -8,10 +8,13 @@
   (R_ARM_ABS32 only), cleans the caches and registers `k1poll` / `k1lens` (0x4065A67C).
 - **Code patches** (src/k1mod.c `patch_word`): the code region is mapped read-only. A read/write
   alias of the 1 MB section is mapped for the write, the caches are cleaned, the alias removed; the
-  TLB, I-cache and branch predictor are invalidated by our handler for the unused `svc 14`
-  (SVC table entry 0x01007230). Calls more than 32 MB away go through veneers written over the
+  TLB, I-cache and branch predictor of both cores are invalidated by our handler for the unused
+  `svc 14` (SVC table entry 0x01007230). The whole sequence runs with interrupts off (firmware
+  svc 7 / svc 6): a task switch in the middle could move it to the other core and leave the caches
+  inconsistent (random crashes when patching a running camera). Calls more than 32 MB away go through veneers written over the
   factory test command MED_utest (0x409A0544).
-- Patches are installed about 10 s after switch-on (poll 35).
+- Patches are installed once the camera has started: at least ~8 s after loading, with the
+  status screen or Live View showing.
 
 ## Menu
 - Lock (key bitmap 0x41600020, byte 1 bit 6) held 1.5 s. While the menu is open ten UI tasks are

@@ -42,9 +42,9 @@ __attribute__((naked)) static void svc14_stub(void)
 {
     __asm__ volatile(
         "mov r0, #0\n"
-        "mcr p15, 0, r0, c8, c7, 0\n"      /* TLBIALL */
-        "mcr p15, 0, r0, c7, c5, 0\n"      /* ICIALLU */
-        "mcr p15, 0, r0, c7, c5, 6\n"      /* BPIALL  */
+        "mcr p15, 0, r0, c8, c3, 0\n"      /* TLBIALLIS: both cores (inner shareable) */
+        "mcr p15, 0, r0, c7, c1, 0\n"      /* ICIALLUIS */
+        "mcr p15, 0, r0, c7, c1, 6\n"      /* BPIALLIS  */
         "dsb\n"
         "isb\n"
         "pop {r0, r1}\n"                    /* pushed by the firmware's SVC dispatcher */
@@ -65,8 +65,24 @@ static int svc_ready(void)
 }
 
 /* 0 = ok; the old word must match */
+/* firmware svc 7 = IRQs off (returns the old state), svc 6 = restore (as 0x40385364 does) */
+static u32 irq_off(void)
+{
+    register u32 r0 __asm__("r0");
+    __asm__ volatile("svc #7" : "=r"(r0) : : "r1", "memory");
+    return r0;
+}
+static void irq_restore(u32 st)
+{
+    register u32 r0 __asm__("r0") = st;
+    __asm__ volatile("svc #6" : "+r"(r0) : : "r1", "memory");
+}
+/* With interrupts on, the task could be switched (and moved to the other core) in the middle of
+ * the sequence below, so the by-address cache clean ran on the wrong core: random crashes when
+ * patching a running camera. Hence IRQs off for the whole sequence. */
 static const char *patch_word(u32 addr, u32 old, u32 neu)
 {
+    u32 ist;
     u32 sec = addr >> 20, al = sec - 0x40, fw = L1[sec], save = L1[al];
     volatile u32 *p = (volatile u32 *)((al << 20) | (addr & 0xFFFFFu));
     const char *err = 0;
@@ -76,6 +92,7 @@ static const char *patch_word(u32 addr, u32 old, u32 neu)
     if ((fw & 0xFFF00003u) != ((sec << 20) | 2) || ((fw >> 10) & 3) != 2 || !(fw & 0x8000u) ||
         (save & 0x8C03u) != 0x0002u) return "PATCH_MAP_UNEXPECTED";
     if (*(volatile u32 *)addr == neu) return 0;
+    ist = irq_off();
     put_table(al, (fw & ~0x8C00u) | 0x0C00u | 0x10u);
     sync_all();
     if (*p != old) err = "PATCH_OLD_MISMATCH";
@@ -86,6 +103,7 @@ static const char *patch_word(u32 addr, u32 old, u32 neu)
     }
     put_table(al, save);
     sync_all();
+    irq_restore(ist);
     if (!err && *(volatile u32 *)addr != neu) err = "PATCH_WRITE_FAILED";
     return err;
 }
@@ -857,7 +875,7 @@ int k1poll(int argc, char **argv)
         /* Install the patches only once the camera has finished starting: at least ~8 s after the
          * module was loaded and with the status screen or Live View showing. (Before, k1poll
          * returned at once, so poll 35 came ~0.5 s after loading, while the camera was still
-         * starting up; that is suspected of the start-up hangs.) */
+         * starting up.) */
         fw_dly_tsk(100);
         if (polls < 80 || (GUI_MODE != 1 && GUI_MODE != 3)) return 0;
     }
