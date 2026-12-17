@@ -403,14 +403,56 @@ static const u32 a40c_site[2] = { 0x4046C8E4, 0x40465404 };
 static u32 bl_to(u32 site, u32 target) { return 0xEB000000u | (((target - site - 8) >> 2) & 0x00FFFFFFu); }
 static u32 b_to(u32 site, u32 target) { return 0xEA000000u | (((target - site - 8) >> 2) & 0x00FFFFFFu); }
 
+/* ---- calls into our code from firmware sites ----
+ * bl/b reach +-32 MB. Our heap block lands near 0x4226xxxx, so some sites are in range and some are
+ * not, and where exactly depends on the heap (the body differs from the emulator). Every site goes
+ * through call_patch(), which uses a veneer when needed: the factory test command MED_utest
+ * (0x409A0544, 1064 bytes, only reachable by typing it in the serial shell) is overwritten with
+ * "ldr pc,[pc,#-4]; .word target" pairs, one per distinct target. */
+#define VENEER_BASE  0x409A0544u
+#define NVENEER      16
+static u8 n_veneer;
+static u32 ven_tgt[NVENEER];
+static int in_range(u32 site, u32 target)
+{
+    int d = (int)(target - site - 8);
+#ifdef TEST_ALL_VENEERS                    /* emulator test: every call into our code via a veneer */
+    if (target >= 0x41000000u && target != VENEER_BASE && (target < VENEER_BASE || target >= VENEER_BASE + 8 * NVENEER)) return 0;
+#endif
+    return d < 0x2000000 && d >= -0x2000000;
+}
+static const char *call_patch(u32 site, u32 old, u32 target, int link)
+{
+    if (!in_range(site, target)) {
+        u32 v, i;
+        const char *e;
+        for (i = 0; i < n_veneer && ven_tgt[i] != target; i++) ;
+        v = VENEER_BASE + 8u * i;
+        if (i == n_veneer) {
+            if (n_veneer >= NVENEER) return "VENEER_FULL";
+            if (n_veneer == 0 && *(volatile u32 *)VENEER_BASE != 0xE92D43F3u &&
+                *(volatile u32 *)VENEER_BASE != 0xE51FF004u) return "VENEER_UNEXPECTED";
+            e = patch_word(v + 4, *(volatile u32 *)(v + 4), target);
+            if (!e) e = patch_word(v, *(volatile u32 *)v, 0xE51FF004u);   /* ldr pc, [pc, #-4] */
+            if (e) return e;
+            ven_tgt[n_veneer++] = target;
+        }
+        target = v;
+        if (!in_range(site, target)) return "VENEER_OUT_OF_RANGE";
+    }
+    return patch_word(site, old, link ? bl_to(site, target) : b_to(site, target));
+}
+static const char *bl_patch(u32 site, u32 orig_target, u32 target)
+{
+    return call_patch(site, bl_to(site, orig_target), target, 1);
+}
+
 static const char *lensmodel_install(void)
 {
     u32 i, mine = (u32)&add_after_a40c;
     for (i = 0; i < 2; i++) {
-        u32 site = a40c_site[i], d = mine - site - 8;
-        const char *e;
-        if ((int)d >= 0x2000000 || (int)d < -0x2000000) return "LENSMODEL_OUT_OF_RANGE";
-        e = patch_word(site, b_to(site, 0x405B7804u), b_to(site, mine));
+        u32 site = a40c_site[i];
+        const char *e = call_patch(site, b_to(site, 0x405B7804u), mine, 0);
         if (e) return e;
     }
     return 0;
@@ -630,18 +672,18 @@ static int ap_f10_wrap(void *h)
 static const char *dial_install(void)
 {
     const char *e;
-    e = patch_word(0x403DA08C, bl_to(0x403DA08C, 0x4062B924u), bl_to(0x403DA08C, (u32)&rear_role_wrap));
+    e = bl_patch(0x403DA08C, 0x4062B924u, (u32)&rear_role_wrap);
     /* display: status screen 0x4071BD20 and LV 0x40691400 - F x 10 calls and the F-- decision */
-    if (!e) e = patch_word(0x4071BDD4, bl_to(0x4071BDD4, 0x4062C9C0u), bl_to(0x4071BDD4, (u32)&ap_f10_wrap));
-    if (!e) e = patch_word(0x40691564, bl_to(0x40691564, 0x4062C9C0u), bl_to(0x40691564, (u32)&ap_f10_wrap));
-    if (!e) e = patch_word(0x4071BDC0, 0xE3560000u /* cmp r6,#0 */, bl_to(0x4071BDC0, (u32)&cmp_r6_stub));
-    if (!e) e = patch_word(0x40691550, 0xE3580000u /* cmp r8,#0 */, bl_to(0x40691550, (u32)&cmp_r8_stub));
+    if (!e) e = bl_patch(0x4071BDD4, 0x4062C9C0u, (u32)&ap_f10_wrap);
+    if (!e) e = bl_patch(0x40691564, 0x4062C9C0u, (u32)&ap_f10_wrap);
+    if (!e) e = call_patch(0x4071BDC0, 0xE3560000u /* cmp r6,#0 */, (u32)&cmp_r6_stub, 1);
+    if (!e) e = call_patch(0x40691550, 0xE3580000u /* cmp r8,#0 */, (u32)&cmp_r8_stub, 1);
     /* the second status-screen drawer 0x4071F5E0 (used on the body): F x 10 and its F-- decision */
-    if (!e) e = patch_word(0x4071F690, bl_to(0x4071F690, 0x4062C9C0u), bl_to(0x4071F690, (u32)&ap_f10_wrap));
-    if (!e) e = patch_word(0x4071F67C, 0xE3550000u /* cmp r5,#0 */, bl_to(0x4071F67C, (u32)&cmp_r5_stub));
+    if (!e) e = bl_patch(0x4071F690, 0x4062C9C0u, (u32)&ap_f10_wrap);
+    if (!e) e = call_patch(0x4071F67C, 0xE3550000u /* cmp r5,#0 */, (u32)&cmp_r5_stub, 1);
     /* the status screen's F field is drawn by 0x406D8BA4 */
-    if (!e) e = patch_word(0x406D8C80, bl_to(0x406D8C80, 0x4062C9C0u), bl_to(0x406D8C80, (u32)&ap_f10_wrap));
-    if (!e) e = patch_word(0x406D8C6C, 0xE3550000u /* cmp r5,#0 */, bl_to(0x406D8C6C, (u32)&cmp_r5_stub));
+    if (!e) e = bl_patch(0x406D8C80, 0x4062C9C0u, (u32)&ap_f10_wrap);
+    if (!e) e = call_patch(0x406D8C6C, 0xE3550000u /* cmp r5,#0 */, (u32)&cmp_r5_stub, 1);
     return e;
 }
 
@@ -658,29 +700,6 @@ static void rear_dial_step(void)
     mark_dirty(polls);
 }
 
-/* ---- veneers for call sites more than 32 MB from our code (bl can't reach) ----
- * The factory test command MED_utest (0x409A0544, 1064 bytes, only reachable by typing it in the
- * serial shell) is overwritten with "ldr pc,[pc,#-4]; .word target" pairs. */
-#define VENEER_BASE  0x409A0544u
-static u8 n_veneer;
-static const char *bl_patch(u32 site, u32 orig_target, u32 target)
-{
-    int d = (int)(target - site - 8);
-    if (d >= 0x2000000 || d < -0x2000000) {
-        u32 v;
-        const char *e;
-        if (n_veneer >= 16) return "VENEER_FULL";
-        v = VENEER_BASE + 8u * n_veneer;
-        if (n_veneer == 0 && *(volatile u32 *)VENEER_BASE != 0xE92D43F3u &&
-            *(volatile u32 *)VENEER_BASE != 0xE51FF004u) return "VENEER_UNEXPECTED";
-        e = patch_word(v + 4, *(volatile u32 *)(v + 4), target);
-        if (!e) e = patch_word(v, *(volatile u32 *)v, 0xE51FF004u);   /* ldr pc, [pc, #-4] */
-        if (e) return e;
-        n_veneer++;
-        target = v;
-    }
-    return patch_word(site, bl_to(site, orig_target), bl_to(site, target));
-}
 
 /* ---- Av exposure: the release request PermitMirrorUp 0x40560F74(drive, av, a2, a3, a4, a5, tv, ...)
  * (only caller 0x402625C0). av -> drive+0x138 = stop-down value for the lens (Av with a lens without
