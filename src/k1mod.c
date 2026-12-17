@@ -853,7 +853,15 @@ int k1poll(int argc, char **argv)
     (void)argc; (void)argv;
     polls++;
     if (state_dirty && (u16)(polls - dirty_at) >= 30) save_state();   /* ~3 s after the last change */
-    if (!hooks_on && polls >= 35 && nlens) {           /* ~10 s after power-on: install the patches */
+    if (!hooks_on) {
+        /* Install the patches only once the camera has finished starting: at least ~8 s after the
+         * module was loaded and with the status screen or Live View showing. (Before, k1poll
+         * returned at once, so poll 35 came ~0.5 s after loading, while the camera was still
+         * starting up; that is suspected of the start-up hangs.) */
+        fw_dly_tsk(100);
+        if (polls < 80 || (GUI_MODE != 1 && GUI_MODE != 3)) return 0;
+    }
+    if (!hooks_on && nlens) {
         const char *e = exif_hook_install();
         if (!e) e = lensmodel_install();
         if (!e) e = dial_install();
