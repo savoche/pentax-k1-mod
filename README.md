@@ -1,0 +1,70 @@
+# pentax-k1-mod
+
+Additions for the original **Pentax K-1** (Mark I), firmware **2.51**, that run from the SD card.
+**Nothing is flashed:** the camera's firmware is not changed. The code is loaded into memory at every
+switch-on from the card in slot 1 and is gone when the card is removed.
+Sister project of [pentax-k3-mod](https://github.com/savoche/pentax-k3-mod) and
+[pentax-k5-mod](https://github.com/savoche/pentax-k5-mod).
+
+> **Use at your own risk.** Tested on one K-1 body, nothing more. This repository contains no
+> Ricoh firmware.
+
+## Features
+
+| Feature | What it does | Status |
+|---|---|---|
+| Lens profiles | Your manual lenses in `K1\LENSES.TXT` (name, maximum aperture, type). The chosen lens is written to the pictures as the lens model (EXIF LensModel), and limits the aperture to the lens's maximum. Kept over power-off. | works |
+| Aperture for lenses without contacts | With a K/M (type `S`) or M42 (type `M`) lens in Av or M, the **rear dial** sets the aperture you use, in 1/3 or 1/2 stops following C1 *EV Steps*. It is shown on the status screen and in Live View, and written to the pictures (EXIF FNumber, also shown in playback). | works |
+| Av exposure | With a K/M lens (type `S`) in **Av**, the lens stops down to the aperture set on its ring at the release, and the shutter time is lengthened from the open-aperture reading by the difference between the dialled aperture and the lens maximum. The status screen and Live View show the lengthened time, and it is written to the pictures (EXIF ExposureTime). Set the rear dial to the same aperture as the ring. On/off in the menu. | works |
+
+The menu opens when you **hold Lock for 1.5 s** (Lock has no function of its own unless the rear dial
+is turned while it is held). Up/down choose a line, the dials or left/right change it, OK/INFO/MENU/Lock
+close it. Lines: lens profile, AV EXPOSURE on/off, CLOSE.
+
+The aperture value is only as exact as the lens: a lens whose real aperture differs from the ring marking
+gives a slightly brighter or darker picture than the meter expects.
+
+## Lens list
+
+`K1\LENSES.TXT`, one lens per line: `name, maximum aperture, type`. Up to 32 lenses, names up to 32
+characters. The focal length is taken from the number before `mm` in the name.
+
+- `S`: K-mount lens with an aperture lever but no A position (Pentax K, M, ...): aperture, EXIF and Av exposure.
+- `M`: lens that stops down itself (M42 on an adapter, ...): aperture and EXIF.
+- `A`: lens with contacts: only the name goes into the pictures (the camera knows the aperture).
+
+```
+Pentax-M 50mm f/1.7, 1.7, S
+Helios 44-2 58mm f/2, 2, M
+```
+
+## Install
+
+1. **Switch script mode on (once).** Card in slot 1, formatted in the camera, with only two files in
+   its root: `00077970.562` from `setup/script-mode-on/` and `DEVELOP.MOD`. `DEVELOP.MOD` is the
+   10-byte key the camera's developer mode expects; it is not included here. It is the same file as
+   for the Pentax KP's script mode (see [pentax-kp-fw](https://github.com/sinu0/pentax-kp-fw)).
+   Open the card door, switch on: the camera switches itself off after about 2 s (flag saved).
+   Switch off, close the door, delete the two files.
+   Undo: the same with `setup/script-mode-off/00077970.562`.
+2. **Copy the `card` folder's contents** (`script\startup.ttl`, `K1\MENU.BIN`, `K1\CMD.TXT`,
+   `K1\LENSES.TXT`) to the root of the card in slot 1, and edit `K1\LENSES.TXT`.
+3. Switch on. After a few seconds the camera shows `MENU_LOADED` and `LENSES n`; about 10 s after
+   switch-on everything is active.
+
+The mod writes `K1\STATE.TXT` (chosen lens, aperture, Av exposure on/off). To stop using the mod,
+remove the `script` folder from the card (or switch script mode off).
+
+**Known issue:** USB to a computer does not work while `script\startup.ttl` is on the card. Use a card
+reader, or a card without the script folder.
+
+## Build
+
+`K1\MENU.BIN` is built from `src/` with `python3 build.py` (needs clang, ld.lld and the LLVM
+binutils). It holds only this project's code; the addresses it uses are those of firmware 2.51.
+
+How it works and the firmware addresses: [docs/details.md](docs/details.md).
+
+## License
+
+[PolyForm Noncommercial 1.0.0](LICENSE); see [NOTICE.md](NOTICE.md).

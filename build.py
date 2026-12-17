@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Build card/K1/MENU.BIN = loader (linked at 0x48F00000) + header + relocatable module + reloc table.
+Needs clang, ld.lld and the llvm binutils (llvm-objcopy, llvm-nm, llvm-readelf). Run from the repo root."""
+import subprocess, struct, re, hashlib, sys, os
+EXTRA = os.environ.get('K1_CFLAGS', '').split()
+ROOT = os.path.dirname(os.path.abspath(__file__)); SRC = os.path.join(ROOT, 'src'); OUT = os.path.join(ROOT, 'build')
+os.makedirs(OUT, exist_ok=True)
+F = ['--target=armv7a-none-eabi', '-marm', '-mfloat-abi=soft', '-O2', '-ffreestanding', '-fno-builtin', '-nostdlib',
+     '-fno-pic', '-mno-movt', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+     '-mno-unaligned-access', '-Wall', '-Werror']
+CMDS = ['k1poll', 'k1lens']
+def run(*a): return subprocess.run(a, check=True, capture_output=True, text=True, cwd=OUT).stdout
+S = lambda f: os.path.join(SRC, f)
+run('clang', *F, '-I', SRC, '-c', S('loader.c'), '-o', 'loader.o')
+run('ld.lld', '-T', S('loader.ld'), 'loader.o', '-o', 'loader.elf', '-e', 'k1load')
+run('llvm-objcopy', '-O', 'binary', 'loader.elf', 'loader.bin')
+run('clang', *F, *EXTRA, '-I', SRC, '-c', S('k1mod.c'), '-o', 'menu.o')
+open(os.path.join(OUT, 'menu.ld'), 'w').write('SECTIONS { . = 0; .text : { *(.text*) *(.rodata*) } . = ALIGN(4); __img_end = .; '
+                           '.bss (NOLOAD) : { *(.bss*) *(COMMON) } __bss_end = .; /DISCARD/ : { *(.ARM.*) *(.comment) } }')
+run('ld.lld', '-T', 'menu.ld', '--emit-relocs', 'menu.o', '-o', 'menu.elf', '-e', '0')
+secs = run('llvm-readelf', '-S', 'menu.elf')
+assert not re.search(r'\.data', secs), 'no .data allowed (statics must be bss or const)'
+run('llvm-objcopy', '-O', 'binary', '--only-section=.text', 'menu.elf', 'menu.bin')
+img = open(os.path.join(OUT, 'menu.bin'), 'rb').read(); img += b'\0' * (-len(img) % 4)
+sym = {}
+for l in run('llvm-nm', 'menu.elf').split('\n'):
+    p = l.split()
+    if len(p) == 3: sym[p[2]] = int(p[0], 16)
+bss = sym['__bss_end'] - sym['__img_end']
+rels = []
+for l in run('llvm-readelf', '-r', 'menu.elf').split('\n'):
+    m = re.match(r'([0-9a-f]{8})\s+[0-9a-f]+\s+(R_ARM_\w+)', l)
+    if not m: continue
+    off, kind = int(m.group(1), 16), m.group(2)
+    if kind in ('R_ARM_CALL', 'R_ARM_JUMP24', 'R_ARM_PREL31', 'R_ARM_NONE'): continue
+    assert kind == 'R_ARM_ABS32', (kind, hex(off))
+    rels.append(off)
+# sanity: every relocated word must point inside the module (image or bss)
+for o in rels:
+    v = struct.unpack_from('<I', img, o)[0]; assert v < sym['__bss_end'], (hex(o), hex(v))
+cmds = b''.join(struct.pack('<16sI', n.encode(), sym[n]) for n in CMDS) + b'\0' * 20 * (8 - len(CMDS))
+hdr = struct.pack('<6I', 0x4E4D314B, len(img), bss, len(rels), len(img), len(CMDS)) + cmds
+ldr = open(os.path.join(OUT, 'loader.bin'), 'rb').read(); ldr += b'\0' * (-len(ldr) % 4)
+assert sym.get('k1_hdr') is None
+lsym = {l.split()[2]: int(l.split()[0], 16) for l in run('llvm-nm', 'loader.elf').split('\n') if len(l.split()) == 3}
+assert lsym['k1_hdr'] - 0x48F00000 == len(ldr), (hex(lsym['k1_hdr']), len(ldr))
+out = ldr + hdr + img + b''.join(struct.pack('<I', o) for o in rels)
+assert len(out) + 0x30 <= 0x6000, len(out)
+dst = os.path.join(ROOT, 'card', 'K1', 'MENU.BIN')
+open(dst, 'wb').write(out)
+print('MENU.BIN', len(out), 'bytes; module', len(img), 'bss', bss, 'relocs', len(rels), hashlib.sha256(out).hexdigest())

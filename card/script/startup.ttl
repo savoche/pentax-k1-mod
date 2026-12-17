@@ -1,0 +1,13 @@
+mpause 4000
+sendln "SYS_rcftb C:\K1\MENU.BIN 0x48F00000 0x6000"
+mpause 500
+sendln "SYS_rcf C:\K1\CMD.TXT"
+mpause 300
+sendln "k1load"
+mpause 300
+sendln "k1lens C:\K1\LENSES.TXT"
+mpause 300
+:poll
+sendln "k1poll"
+mpause 10
+goto poll

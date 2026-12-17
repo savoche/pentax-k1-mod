@@ -1,0 +1,8 @@
+# Never commit Ricoh firmware, decrypted images or built update files.
+*.bin
+*.zip
+build/
+__pycache__/
+*.pyc
+.venv/
+!card/K1/MENU.BIN

@@ -1,0 +1,39 @@
+# How it works (K-1 Mark I, firmware 2.51)
+
+## Loading
+- Script mode makes the camera run `C:\script\startup.ttl` at every switch-on. The script uses the
+  firmware shell: `SYS_rcftb` loads `K1\MENU.BIN` to 0x48F00000, `SYS_rcf K1\CMD.TXT` registers
+  `k1load` at that address, then `k1load`, `k1lens K1\LENSES.TXT` and a loop calling `k1poll`.
+- `k1load` (src/loader.c) copies the module into a firmware heap block (0x409045EC), relocates it
+  (R_ARM_ABS32 only), cleans the caches and registers `k1poll` / `k1lens` (0x4065A67C).
+- **Code patches** (src/k1mod.c `patch_word`): the code region is mapped read-only. A read/write
+  alias of the 1 MB section is mapped for the write, the caches are cleaned, the alias removed; the
+  TLB, I-cache and branch predictor are invalidated by our handler for the unused `svc 14`
+  (SVC table entry 0x01007230). Calls more than 32 MB away go through veneers written over the
+  factory test command MED_utest (0x409A0544).
+- Patches are installed about 10 s after switch-on (poll 35).
+
+## Menu
+- Lock (key bitmap 0x41600020, byte 1 bit 6) held 1.5 s. While the menu is open ten UI tasks are
+  suspended (ReleaseDriveService, ReleaseCheckService, SwitchService, Scheduler, AppSwitcher,
+  CameraUiService, GuiApp, SchdlrGui, SchedulerUi, AESwitchDial). Text via the shell's `script_osd`.
+- State in `K1\STATE.TXT` (shell MED_fopen / MED_fputs / MED_fclose).
+
+## Aperture
+- Rear-dial job: GetRearDialControl 0x4062B924, called by AESwitchDial at 0x403DA08C (wrapped). Job 0
+  (nothing) in Av/M with a lens without A position → our rear-dial step, when the GUI shows the
+  status screen or Live View (mode id u16 at 0x41225B6C: 1 / 3). Step size from C1 EV Steps
+  (setting via 0x40623680: 1 = 1/3, 0 = 1/2).
+- Display: "F-number known?" decisions at 0x406D8C6C (status screen), 0x40691550 (Live View),
+  0x4071BDC0, 0x4071F67C, and the F x 10 calls next to them, answer with the dialled aperture.
+- EXIF: Exif-IFD SetEntry (vtable word 0x40D88F1C → 0x40460F80) and MakerNote SetEntry
+  (0x40D911AC → 0x404DB040) are wrapped: FNumber 0x829D, MakerNote 0x13, LensModel 0xA434 (a new
+  entry added after 0xA40C at 0x4046C8E4 and 0x40465404), lens series from MakerNote LensType 0x3F.
+
+## Av exposure
+- The release request PermitMirrorUp 0x40560F74 (called at 0x402625C0) gets av = 0 (stay open) in Av
+  with a lens without A position. We send 0x48 (lever fully released, as in M).
+- The shutter code (8 x APEX + 68, 8 per EV) is lowered by 16 x log2(F / Fmax) (= 8 x the EV difference) in the
+  call that turns it into the shutter count (0x40563370 at 0x40563690).
+- EXIF ExposureTime 0x829A and MakerNote 0x12 are set from the code used.
+- Display: every Tv field converts the code with 0x4062C7B4, which reads it at 0x4062C844 (wrapped).
