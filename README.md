@@ -21,6 +21,12 @@ The menu opens when you **hold Lock for 1.5 s** (Lock has no function of its own
 is turned while it is held). Up/down choose a line, the dials or left/right change it, OK/INFO/MENU/Lock
 close it. Lines: lens profile, AV EXPOSURE on/off, CLOSE.
 
+The camera records whether a lens without contacts is a K/M lens or an M42 lens (or none). The mod
+learns this from each picture: if the last picture shows an M42 lens with an `S` profile, or a K/M
+lens with an `M` profile, it shows a warning after the shot and in the menu, and Av exposure stays
+off until a picture shows a matching lens. The first picture after a lens change can therefore still
+use the previous lens's type.
+
 The aperture value is only as exact as the lens: a lens whose real aperture differs from the ring marking
 gives a slightly brighter or darker picture than the meter expects.
 

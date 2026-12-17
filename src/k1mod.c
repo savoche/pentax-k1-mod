@@ -302,6 +302,8 @@ static int last_series1;          /* lens series + 1, 0 = not known yet */
 #define fw_mn_setentry    ((int (*)(void *, u8 *))0x404DB040)
 #define fw_set16          ((void (*)(u8 *, int, u32))0x405B2118)   /* entry: u16 part i = v */
 static int mn_series1;      /* LensType byte 0 + 1 of the last MakerNote written, 0 = none yet */
+static u8 mismatch_new;     /* set when a picture shows a lens that doesn't fit the profile type */
+static int profile_mismatch(void);
 static int mn_setentry_hook(void *self, u8 *entry)
 {
     int r = fw_mn_setentry(self, entry);
@@ -317,6 +319,7 @@ static int mn_setentry_hook(void *self, u8 *entry)
     }
     if (entry && *(volatile u16 *)(entry + 4) == 0x3F) {     /* LensType: 2 bytes, part 0 = series */
         mn_series1 = (int)(fw_entry_get(entry, 0) & 0xFF) + 1;
+        if (profile_mismatch()) mismatch_new = 1;
     }
     return r;
 }
@@ -501,7 +504,8 @@ static void draw(void)
     sayp("3", l ? l->name : "NO LENS PROFILE", sel == 0);
     sayp("4", av_mode ? "AV EXPOSURE  ON" : "AV EXPOSURE  OFF", sel == 1);
     sayp("5", "CLOSE", sel == 2);
-    sayp("6", msg ? msg : "", msg != 0);
+    sayp("6", msg ? msg : !profile_mismatch() ? "" :
+              lenses[cur_lens].type == 'S' ? "LAST PIC: M42 LENS" : "LAST PIC: K/M LENS", msg || profile_mismatch());
     sayp("7", "", 0);
 }
 
@@ -751,10 +755,21 @@ static void tv_to_exif(u32 c, u32 *num, u32 *den, u32 *mn)
  * All Tv fields convert the code with 0x4062C7B4, which reads it as item 2 (bl 0x40631FB4 at
  * 0x4062C844); we wrap that one read. The release path is not affected. */
 #define fw_item_get ((u32 (*)(void *, u32))0x40631FB4)
+/* The camera tells K/M lenses (LensType 1) from M42 / no lens (0), but we only learn it from the
+ * last picture's MakerNote. S profile on a lens seen as M42, or M profile on a K/M lens: warn after
+ * the shot, and no Av exposure change while it lasts (a new picture updates it). */
+static int profile_mismatch(void)
+{
+    int s = mn_series1 - 1;
+    if (cur_lens < 0 || s < 0) return 0;
+    if (lenses[cur_lens].type == 'S') return s == 0;
+    if (lenses[cur_lens].type == 'M') return s == 1;
+    return 0;
+}
 static int av_full_active(void)
 {
     return av_mode && (KEYS[2] & 0x0F) == 0x6 && rear_role == 0 && cur_lens >= 0 &&
-           lenses[cur_lens].type == 'S' && cur_f > lenses[cur_lens].fmax;
+           lenses[cur_lens].type == 'S' && cur_f > lenses[cur_lens].fmax && !profile_mismatch();
 }
 /* replaces the item-2 (shutter code) read inside 0x4062C7B4, which every screen's Tv field uses */
 static u32 tv_disp_wrap(void *it, u32 n)
@@ -767,6 +782,7 @@ static u32 tv_disp_wrap(void *it, u32 n)
 }
 
 static u8 hooks_on;
+static u16 warn_until;
 int k1poll(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -781,6 +797,16 @@ int k1poll(int argc, char **argv)
         if (!e) e = bl_patch(0x4062C844, 0x40631FB4u, (u32)&tv_disp_wrap);
         hooks_on = 1;
         if (e) msg = e;
+    }
+    if (mismatch_new) {                    /* warning on OSD line 2 for ~3 s */
+        mismatch_new = 0;
+        say("2", lenses[cur_lens].type == 'S' ? " LENS IS M42 - PROFILE S? " : " LENS IS K/M - PROFILE M? ", "1");
+        warn_until = (u16)(polls + 30);
+    }
+    if (warn_until && polls == warn_until) {
+        const char *av[4] = { "script_osdclr", "2", "2", 0 };
+        fw_osdclr(3, av);
+        warn_until = 0;
     }
     if (hooks_on) {          /* ~100 ms of 10 ms steps, so no rear-dial click is missed */
         u32 i;
