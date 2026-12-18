@@ -16,10 +16,11 @@ Sister project of [pentax-k3-mod](https://github.com/savoche/pentax-k3-mod) and
 | Lens profiles | Your manual lenses in `K1\LENSES.TXT` (name, maximum aperture, type). The chosen lens is written to the pictures as the lens model (EXIF LensModel), and limits the aperture to the lens's maximum. Kept over power-off. | works |
 | Aperture for lenses without contacts | With a K/M (type `S`) or M42 (type `M`) lens in Av or M, the **rear dial** sets the aperture you use, in 1/3 or 1/2 stops following C1 *EV Steps*. It is shown on the status screen and in Live View, and written to the pictures (EXIF FNumber, also shown in playback). | works |
 | Av exposure | With a K/M lens (type `S`) in **Av**, the lens stops down to the aperture set on its ring at the release, and the shutter time is lengthened from the open-aperture reading by the difference between the dialled aperture and the lens maximum. The status screen and Live View show the lengthened time, and it is written to the pictures (EXIF ExposureTime). Set the rear dial to the same aperture as the ring. On/off in the menu. | works |
+| Focus zoom | Zooming in with the rear dial in **instant review and in playback** opens at the focus point instead of the centre: the AF frame for Live View pictures, the selected AF point for viewfinder pictures (Select and the expanded modes; Auto opens in the centre). Browsing to the next picture while zoomed opens that picture at its own focus point, unless you moved the view with the arrows: then the position is kept, for comparing pictures, until you zoom in again. On/off in the menu. Idea from the K-3 II mod. | works |
 
 The menu opens when you **hold Lock for 1.5 s** (Lock has no function of its own unless the rear dial
 is turned while it is held). Up/down choose a line, the dials or left/right change it, OK/INFO/MENU/Lock
-close it. Lines: lens profile, AV EXPOSURE on/off, CLOSE.
+close it. Lines: lens profile, AV EXPOSURE on/off, FOCUS ZOOM on/off, CLOSE. The title shows the version (`K-1 MOD 0.2`).
 
 The camera records whether a lens without contacts is a K/M lens or an M42 lens (or none). The mod
 learns this from each picture: if the last picture shows an M42 lens with an `S` profile, or a K/M
@@ -55,10 +56,11 @@ Helios 44-2 58mm f/2, 2, M
    Undo: the same with `setup/script-mode-off/00077970.562`.
 2. **Copy the `card` folder's contents** (`script\startup.ttl`, `K1\MENU.BIN`, `K1\CMD.TXT`,
    `K1\LENSES.TXT`) to the root of the card in slot 1, and edit `K1\LENSES.TXT`.
-3. Switch on. After a few seconds the camera shows `MENU_LOADED` and `LENSES n`; about 10 s after
-   switch-on everything is active.
+3. Switch on. After a few seconds the camera shows `MENU_LOADED` and `LENSES n`. The menu works
+   from then on; the other features become active about 10-15 s after switch-on, once the camera
+   has finished starting.
 
-The mod writes `K1\STATE.TXT` (chosen lens, aperture, Av exposure on/off). To stop using the mod,
+The mod writes `K1\STATE.TXT` (chosen lens, aperture, Av exposure and focus zoom on/off). To stop using the mod,
 remove the `script` folder from the card (or switch script mode off).
 
 **Known issue:** USB to a computer does not work while `script\startup.ttl` is on the card. Use a card

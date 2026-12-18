@@ -40,3 +40,21 @@
   call that turns it into the shutter count (0x40563370 at 0x40563690).
 - EXIF ExposureTime 0x829A and MakerNote 0x12 are set from the code used.
 - Display: every Tv field converts the code with 0x4062C7B4, which reads it at 0x4062C844 (wrapped).
+
+## Focus zoom
+- Instant review (ImageViewMode, vtable 0x40D6A848): the first zoom from the full view runs op 0xA of
+  0x406E5DCC, which sets the centre u16 +0x90/+0x92 to W/2, H/2. At 0x406E5EC4 we branch to our own
+  centre and continue at 0x406E5F14 (the renderer clamps it).
+- Source of the point: MakerNote 0x0224 (64 bytes; byte 3 = 1 for Live View; u16 LE at bytes 12-23 =
+  720, 480, w, h, x, y of the AF frame) and 0x000E (low byte = viewfinder AF point 1-33, row by row
+  5-7-9-7-5; 0xFFFF Auto), taken from the MakerNote writer as the picture is saved.
+- Playback: the MakerNote reader (0x4045A29C) passes 0x000E to 0x40459DC4 (call at 0x4045A54C) and
+  0x0224 to 0x4045948C (bleq at 0x4045A4C0); both are wrapped and the point is kept for the 8 most
+  recently read pictures. The reader fills a temporary meta array, so a picture is recognised by a
+  fingerprint of the ids already set when the MakerNote is read and a hash of their values, compared
+  with the displayed picture's own array (image object + 0x270) when the zoom starts:
+  CreateZoomOriginalImage 0x40911E74 sets the centre at 0x40912030 (`bl 0x40650CE8`, wrapped; r9 =
+  image) or, when browsing while zoomed, keeps the previous centre at 0x40911FDC (`strdne`, wrapped).
+  Arrow keys while zoomed (GUI mode 210) keep the position for the following pictures.
+- Viewfinder point positions (1/1000 of the picture) were measured from the K-1 viewfinder layout.
+

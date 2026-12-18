@@ -2,9 +2,14 @@
  * Relocatable module, loaded from the SD card by k1load (script mode, nothing is flashed).
  * Shell commands: k1lens FILE (lens profiles + saved state), k1poll (called by the script loop). */
 #include "fw.h"
+#ifndef K1MOD_VERSION
+#define K1MOD_VERSION "?"
+#endif
 #define fw_dly_tsk   ((int (*)(int))0x403B0578)   /* uITRON dly_tsk (ms) */
 #define L1          ((volatile u32 *)0x01000000)
-static u32 rq_tv2;   /* shutter code used for the current shot after our shift (0 = none) */
+static u32 rq_tv2;
+static volatile u8 pz_moved;   /* arrows used in playback zoom since the last zoom start */
+static u8 fz_off;   /* focuszoom switched off in the menu (saved as "Z0") */
 static void tv_to_exif(u32 c, u32 *num, u32 *den, u32 *mn);
 
 static void say(const char *line, const char *text, const char *colour)
@@ -77,9 +82,11 @@ static void irq_restore(u32 st)
     register u32 r0 __asm__("r0") = st;
     __asm__ volatile("svc #6" : "+r"(r0) : : "r1", "memory");
 }
-/* With interrupts on, the task could be switched (and moved to the other core) in the middle of
- * the sequence below, so the by-address cache clean ran on the wrong core: random crashes when
- * patching a running camera. Hence IRQs off for the whole sequence. */
+/* With interrupts on, the task could be switched (and moved to the other core) between the write
+ * and the by-address L1 clean (svc 12, this core only): random crashes when patching a running
+ * camera. So the TLB sync, the write and the L1 clean run with IRQs off. The page-table changes and
+ * the PL310 (L2) clean stay outside that window: the PL310 routine takes a lock shared with the
+ * other core and could keep IRQs off for long (suspected of camera power-offs). */
 static const char *patch_word(u32 addr, u32 old, u32 neu)
 {
     u32 ist;
@@ -92,18 +99,18 @@ static const char *patch_word(u32 addr, u32 old, u32 neu)
     if ((fw & 0xFFF00003u) != ((sec << 20) | 2) || ((fw >> 10) & 3) != 2 || !(fw & 0x8000u) ||
         (save & 0x8C03u) != 0x0002u) return "PATCH_MAP_UNEXPECTED";
     if (*(volatile u32 *)addr == neu) return 0;
+    put_table(al, (fw & ~0x8C00u) | 0x0C00u | 0x10u);   /* in memory (L1 + L2 cleaned) for both cores */
     ist = irq_off();
-    put_table(al, (fw & ~0x8C00u) | 0x0C00u | 0x10u);
     sync_all();
     if (*p != old) err = "PATCH_OLD_MISMATCH";
     else {
         *p = neu;
-        fw_dclean((u32)p, 4);
-        fw_l2range(addr, 4);               /* PA = the real address */
+        fw_dclean((u32)p, 4);              /* L1 -> L2 on THIS core; I-fetch of both cores goes via L2 */
     }
+    irq_restore(ist);
+    if (!err) fw_l2range(addr, 4);         /* and on to memory (PA = the real address) */
     put_table(al, save);
     sync_all();
-    irq_restore(ist);
     if (!err && *(volatile u32 *)addr != neu) err = "PATCH_WRITE_FAILED";
     return err;
 }
@@ -211,7 +218,7 @@ int k1lens(int argc, char **argv)
 
 static int streq(const char *a, const char *b);
 
-/* ---- saved state: C:\\K1\\STATE.TXT = "<F x 10> A<Av exposure 0/1> <lens name>" (one line) ----
+/* ---- saved state: C:\\K1\\STATE.TXT = "<F x 10> A<Av exposure 0/1> Z<focus zoom 0/1> <lens name>" (one line) ----
  * Written with the firmware shell's own file commands (MED_fopen "w" / MED_fputs / MED_fclose;
  * they share one file handle at 0x41202D40), read back at start-up by k1lens. */
 #define fw_med_fopen   ((int (*)(int, const char **))0x4099E6F4)
@@ -232,6 +239,7 @@ static void save_state(void)
     const char *n = cur_lens >= 0 ? lenses[cur_lens].name : "";
     i += num(cur_lens >= 0 ? cur_f : 0, line + i); line[i++] = ' ';
     line[i++] = 'A'; line[i++] = (char)('0' + av_mode); line[i++] = ' ';
+    line[i++] = 'Z'; line[i++] = fz_off ? '0' : '1'; line[i++] = ' ';
     for (k = 0; n[k] && i < sizeof(line) - 1; k++) line[i++] = n[k];
     while (i < 60) line[i++] = ' ';   /* "w" doesn't truncate: overwrite what an older, longer line left */
     line[i] = 0;
@@ -253,6 +261,7 @@ static void load_state(void)   /* after load_lenses */
     while (is_digit(*p)) p++;                       /* older files: a zebra value */
     while (*p == ' ') p++;
     if (p[0] == 'A' && p[1] >= '0' && p[1] <= '2' && p[2] == ' ') { av_mode = p[1] != '0'; p += 3; }
+    if (p[0] == 'Z' && (p[1] == '0' || p[1] == '1') && p[2] == ' ') { fz_off = p[1] == '0'; p += 3; }
     nm = p;
     while (*p && *p != '\r' && *p != '\n') p++;
     *p = 0;
@@ -321,6 +330,7 @@ static int last_series1;          /* lens series + 1, 0 = not known yet */
 #define fw_set16          ((void (*)(u8 *, int, u32))0x405B2118)   /* entry: u16 part i = v */
 static int mn_series1;      /* LensType byte 0 + 1 of the last MakerNote written, 0 = none yet */
 static void fz_snap(u8 *entry);
+static void fz_vfpoint(u32 v);
 static u8 mismatch_new;     /* set when a picture shows a lens that doesn't fit the profile type */
 static int profile_mismatch(void);
 static int mn_setentry_hook(void *self, u8 *entry)
@@ -337,6 +347,7 @@ static int mn_setentry_hook(void *self, u8 *entry)
             fw_set16(entry, 0, cur_f);
     }
     if (entry && *(volatile u16 *)(entry + 4) == 0x0224) fz_snap(entry);   /* AF info: focuszoom */
+    if (entry && *(volatile u16 *)(entry + 4) == 0x000E) fz_vfpoint(fw_entry_get(entry, 0));
     if (entry && *(volatile u16 *)(entry + 4) == 0x3F) {     /* LensType: 2 bytes, part 0 = series */
         mn_series1 = (int)(fw_entry_get(entry, 0) & 0xFF) + 1;
         if (profile_mismatch()) mismatch_new = 1;
@@ -460,7 +471,11 @@ static const char *call_patch(u32 site, u32 old, u32 target, int link)
         target = v;
         if (!in_range(site, target)) return "VENEER_OUT_OF_RANGE";
     }
-    return patch_word(site, old, link ? bl_to(site, target) : b_to(site, target));
+    {
+        u32 neu = link ? bl_to(site, target) : b_to(site, target);
+        if ((old >> 28) != 0xEu) neu = (neu & 0x0FFFFFFFu) | (old & 0xF0000000u);  /* keep a condition (bleq, strdne ...) */
+        return patch_word(site, old, neu);
+    }
 }
 static const char *bl_patch(u32 site, u32 orig_target, u32 target)
 {
@@ -544,7 +559,7 @@ static void clear_lines(void)
     fw_osdclr(3, av);
 }
 
-#define NITEMS 3      /* LENS, AV EXPOSURE, CLOSE */
+#define NITEMS 4      /* LENS, AV EXPOSURE, FOCUS ZOOM, CLOSE */
 #define W 22          /* menu line width: every line is padded, so the black boxes behind the
                          text form one panel and shorter text overwrites longer */
 static void sayp(const char *line, const char *text, int hi)
@@ -561,14 +576,14 @@ static void draw(void)
 {
     const struct lens *l = cur_lens >= 0 ? &lenses[cur_lens] : 0;
     sayp("0", "", 0);
-    sayp("1", "K-1 MOD", 0);
+    sayp("1", "K-1 MOD " K1MOD_VERSION, 0);
     sayp("2", "", 0);
     sayp("3", l ? l->name : "NO LENS PROFILE", sel == 0);
     sayp("4", av_mode ? "AV EXPOSURE  ON" : "AV EXPOSURE  OFF", sel == 1);
-    sayp("5", "CLOSE", sel == 2);
-    sayp("6", msg ? msg : !profile_mismatch() ? "" :
+    sayp("5", fz_off ? "FOCUS ZOOM   OFF" : "FOCUS ZOOM   ON", sel == 2);
+    sayp("6", "CLOSE", sel == 3);
+    sayp("7", msg ? msg : !profile_mismatch() ? "" :
               lenses[cur_lens].type == 'S' ? "LAST PIC: M42 LENS" : "LAST PIC: K/M LENS", msg || profile_mismatch());
-    sayp("7", "", 0);
 }
 
 static u16 polls;
@@ -583,6 +598,8 @@ static void change(int d)
         cur_f = n >= 0 ? lenses[n].fmax : 0;
     } else if (sel == 1) {
         av_mode = !av_mode;
+    } else if (sel == 2) {
+        fz_off = !fz_off;
     }
 }
 
@@ -597,6 +614,7 @@ static int dial(u8 raw, u8 *prev, u8 *run)
     return n;
 }
 
+static u8 hooks_on;
 static void run_menu(void)
 {
     u8 prev = 0x10, k, e, rep = 0, fp = 0, fr = 0, rp = 0, rr = 0;   /* wait for Lock release first */
@@ -626,7 +644,7 @@ static void run_menu(void)
         }
     }
     if (state_dirty) save_state();
-    if (cur_lens >= 0) { const char *e = exif_hook_install(); if (!e) e = lensmodel_install(); if (e) { msg = e; draw(); fw_dly_tsk(2000); } }
+    if (hooks_on && cur_lens >= 0) { const char *e = exif_hook_install(); if (!e) e = lensmodel_install(); if (e) { msg = e; draw(); fw_dly_tsk(2000); } }
     while (!PWR_OFF && (K_UP || K_DOWN || K_LEFT || K_RIGHT || K_INFO || K_MENU || K_LOCK || K_OK)) fw_dly_tsk(10);
     clear_lines();
     resume_camera();
@@ -689,29 +707,13 @@ static int ap_f10_wrap(void *h)
     return fw_ap_f10(h);
 }
 
-static const char *dial_install(void)
-{
-    const char *e;
-    e = bl_patch(0x403DA08C, 0x4062B924u, (u32)&rear_role_wrap);
-    /* display: status screen 0x4071BD20 and LV 0x40691400 - F x 10 calls and the F-- decision */
-    if (!e) e = bl_patch(0x4071BDD4, 0x4062C9C0u, (u32)&ap_f10_wrap);
-    if (!e) e = bl_patch(0x40691564, 0x4062C9C0u, (u32)&ap_f10_wrap);
-    if (!e) e = call_patch(0x4071BDC0, 0xE3560000u /* cmp r6,#0 */, (u32)&cmp_r6_stub, 1);
-    if (!e) e = call_patch(0x40691550, 0xE3580000u /* cmp r8,#0 */, (u32)&cmp_r8_stub, 1);
-    /* the second status-screen drawer 0x4071F5E0 (used on the body): F x 10 and its F-- decision */
-    if (!e) e = bl_patch(0x4071F690, 0x4062C9C0u, (u32)&ap_f10_wrap);
-    if (!e) e = call_patch(0x4071F67C, 0xE3550000u /* cmp r5,#0 */, (u32)&cmp_r5_stub, 1);
-    /* the status screen's F field is drawn by 0x406D8BA4 */
-    if (!e) e = bl_patch(0x406D8C80, 0x4062C9C0u, (u32)&ap_f10_wrap);
-    if (!e) e = call_patch(0x406D8C6C, 0xE3550000u /* cmp r5,#0 */, (u32)&cmp_r5_stub, 1);
-    return e;
-}
 
 /* rear-dial clicks outside our menu (called from k1poll, ~10 ms steps) */
 static u8 rd_prev, rd_run;
 static void rear_dial_step(void)
 {
     int d = dial(KEYS[9], &rd_prev, &rd_run);
+    if (GUI_MODE == 210 && (K_UP || K_DOWN || K_LEFT || K_RIGHT)) pz_moved = 1;   /* playback zoom */
     u8 md = KEYS[2] & 0x0F;
     if (!d) return;
     if (!profile_sm() || rear_role != 0 || (md != 0x6 && md != 0xF)) return;
@@ -723,20 +725,36 @@ static void rear_dial_step(void)
 
 /* ---- focuszoom: the instant-review zoom opens at the focus point ----
  * MakerNote 0x0224 (written per shot by 0x404D8CAC, 64 bytes): [3] = 1 for a Live View shot,
- * u16 LE at [6..17] = 720, 480, w, h, x, y = contrast-AF frame in a 720 x 480 grid. We keep the last
+ * u16 LE at bytes 12..23 = 720, 480, w, h, x, y = contrast-AF frame in a 720 x 480 grid. We keep the last
  * one. The review screen (ImageViewMode, vtable 0x40D6A848) starts a zoom from the full view with
  * op 0xA of 0x406E5DCC, which sets the centre +0x90/+0x92 (u16, image pixels) to W/2, H/2
  * (W +0x6A, H +0x6C); at 0x406E5EC4 we jump to our own centre instead and continue at 0x406E5F14
  * (render; it clamps the centre itself). Viewfinder shots: centre as before (for now). */
-static struct { u8 valid, lv; u16 fw, fh, w, h, x, y; } fz;
+static struct { u8 valid, lv, pt; u16 fw, fh, w, h, x, y; } fz;
+/* Viewfinder AF points: MakerNote 0x000E (u16) low byte = point 1..33 (rows of 5, 7, 9, 7, 5, left to
+ * right; high byte = area mode, e.g. 0x0114 = expanded around 20; 0xFFFF auto, 0xFFFE none).
+ * Positions in 1/1000 of the picture, measured from the K-1 viewfinder layout. */
+static const u16 vf_tab[33][2] = {
+    {380, 374}, {439, 374}, {500, 374}, {561, 374}, {620, 374},
+    {322, 437}, {380, 437}, {439, 437}, {500, 437}, {561, 437}, {620, 437}, {678, 437},
+    {259, 500}, {322, 500}, {380, 500}, {439, 500}, {500, 500}, {561, 500}, {620, 500}, {678, 500}, {741, 500},
+    {322, 565}, {380, 565}, {439, 565}, {500, 565}, {561, 565}, {620, 565}, {678, 565},
+    {380, 629}, {439, 629}, {500, 629}, {561, 629}, {620, 629} };
+static u8 vf_point(u32 v)          /* 0x000E value -> 1..33, 0 = none */
+{
+    v &= 0xFFFF;
+    if (v == 0xFFFF || v == 0xFFFE) return 0;
+    v &= 0xFF;
+    return (u8)(v >= 1 && v <= 33 ? v : 0);
+}
 static void fz_snap(u8 *entry)
 {
     u8 *d = *(u8 **)(entry + 0x10) ? *(u8 **)(entry + 0x10) : entry + 0xC;
-    if (*(volatile u32 *)(entry + 8) < 18) { fz.valid = 0; return; }
-    fz.lv = d[3];
-    fz.fw = (u16)(d[6] | d[7] << 8);   fz.fh = (u16)(d[8] | d[9] << 8);
-    fz.w  = (u16)(d[10] | d[11] << 8); fz.h  = (u16)(d[12] | d[13] << 8);
-    fz.x  = (u16)(d[14] | d[15] << 8); fz.y  = (u16)(d[16] | d[17] << 8);
+    if (*(volatile u32 *)(entry + 8) < 24) { fz.valid = 0; return; }
+    fz.lv = d[3];                      /* u16 LE at bytes 12..23 (checked on a K-1 II LV JPEG) */
+    fz.fw = (u16)(d[12] | d[13] << 8); fz.fh = (u16)(d[14] | d[15] << 8);
+    fz.w  = (u16)(d[16] | d[17] << 8); fz.h  = (u16)(d[18] | d[19] << 8);
+    fz.x  = (u16)(d[20] | d[21] << 8); fz.y  = (u16)(d[22] | d[23] << 8);
     fz.valid = 1;
 }
 static u32 udiv(u32 n, u32 d)          /* no divide instruction on the Cortex-A9 */
@@ -746,14 +764,23 @@ static u32 udiv(u32 n, u32 d)          /* no divide instruction on the Cortex-A9
     for (b = 32; b-- > 0;) if ((n >> b) >= d) { n -= d << b; q |= 1u << b; }
     return q;
 }
+static void fz_vfpoint(u32 v) { fz.pt = vf_point(v); }
 __attribute__((used)) static void fz_centre(u8 *ivm)
 {
     u32 iw = *(volatile u16 *)(ivm + 0x6A), ih = *(volatile u16 *)(ivm + 0x6C), cx = iw / 2, cy = ih / 2;
-    if (fz.valid && fz.lv == 1 && fz.fw && fz.fh && fz.w && fz.h &&
-        fz.x + fz.w <= fz.fw && fz.y + fz.h <= fz.fh) {
+    if (fz_off) goto done;
+    /* the frame may reach past the 720 x 480 grid near an edge (body: x 480 + w 257): use its
+     * centre and keep that inside the picture */
+    if (fz.valid && fz.lv == 1 && fz.fw && fz.fh && fz.w && fz.h && fz.x < 2 * fz.fw && fz.y < 2 * fz.fh) {
         cx = udiv((2u * fz.x + fz.w) * iw, 2u * fz.fw);
         cy = udiv((2u * fz.y + fz.h) * ih, 2u * fz.fh);
+        if (cx > iw) cx = iw;
+        if (cy > ih) cy = ih;
+    } else if (fz.valid && fz.lv == 0 && fz.pt) {     /* viewfinder shot: the selected AF point */
+        cx = udiv(vf_tab[fz.pt - 1][0] * iw, 1000);
+        cy = udiv(vf_tab[fz.pt - 1][1] * ih, 1000);
     }
+done:
     *(volatile u16 *)(ivm + 0x90) = (u16)cx;
     *(volatile u16 *)(ivm + 0x92) = (u16)cy;
 }
@@ -763,6 +790,117 @@ __attribute__((naked, used)) static void fz_review_stub(void)
                      "bl fz_centre\n"
                      "ldr pc, =0x406E5F14\n"
                      ".ltorg\n");
+}
+
+/* ---- focuszoom in playback ----
+ * The playback MakerNote reader (tag switch 0x4045A29C) hands 0x0224 to 0x4045948C(visitor, entry)
+ * (bleq at 0x4045A4C0), which copies a few bytes into the picture's meta array [visitor+0xC]
+ * (0x40488854: array[id] = value, 0x7A ids) and drops the AF frame. We wrap that call and keep the
+ * frame in a small cache. That array is a temporary one, later copied to the picture's own array, so
+ * the key is a fingerprint: which ids are already set when the MakerNote is read (IFD0 and Exif come
+ * first: date, exposure, ...) and a hash of their values. Playback zoom start: CreateZoomOriginalImage sets
+ * the centre with 0x40650CE8(&centre, W/2, H/2) at 0x40912030 (just "stm r0,{r1,r2}"); r9 = the
+ * displayed image object, whose meta array is at +0x270. */
+#define fw_mn_0224    ((void (*)(void *, void *))0x4045948C)
+#define fw_entry_byte ((u32 (*)(void *, u32))0x405B222C)
+#define NPZ 8
+#define NMETA 0x7A
+static struct { u32 key, mask[4]; u8 lv, pt; u16 fw, fh, w, h, x, y; } pz[NPZ];
+static u8 pz_pending_pt;      /* 0x000E of the file being read (visited before 0x0224) */
+#define fw_mn_000e    ((void (*)(void *, void *))0x40459DC4)
+#define fw_entry_u16  ((u32 (*)(void *, u32))0x405B2244)
+static void pz_af_wrap(void *vis, void *entry)
+{
+    fw_mn_000e(vis, entry);
+    pz_pending_pt = entry ? vf_point(fw_entry_u16(entry, 0)) : 0;
+}
+static u32 pz_hash(const u32 *a, const u32 *mask)
+{
+    u32 i, h = 2166136261u;
+    for (i = 0; i < NMETA; i++)
+        if (mask[i >> 5] & (1u << (i & 31))) h = (h ^ a[i] ^ (i << 24)) * 16777619u;
+    return h;
+}
+static u8 pz_next;
+static u16 pz_u16(void *e, u32 i) { return (u16)((fw_entry_byte(e, i) & 0xFF) | (fw_entry_byte(e, i + 1) & 0xFF) << 8); }
+static void pz_read_wrap(void *vis, void *entry)
+{
+    u32 m[4] = { 0, 0, 0, 0 }, key, i, k;
+    const u32 *a;
+    fw_mn_0224(vis, entry);
+    if (!entry || *(volatile u32 *)((u8 *)entry + 8) < 24) return;   /* count: not a K-1 0x0224 */
+    a = *(const u32 **)((u8 *)vis + 0xC);
+    if ((u32)a < 0x40000000u || ((u32)a & 3)) return;
+    for (k = 0; k < NMETA; k++)
+        if (a[k] && k != 0x66 && k != 0x6B && k != 0x71 && k != 0x72) m[k >> 5] |= 1u << (k & 31);
+    key = pz_hash(a, m);
+    for (i = 0; i < NPZ && !(pz[i].key == key && pz[i].mask[0] == m[0] && pz[i].mask[1] == m[1] &&
+                             pz[i].mask[2] == m[2] && pz[i].mask[3] == m[3]); i++) ;
+    if (i == NPZ) { i = pz_next; pz_next = (u8)((pz_next + 1) % NPZ); }
+    pz[i].key = key;
+    for (k = 0; k < 4; k++) pz[i].mask[k] = m[k];
+    pz[i].lv = (u8)fw_entry_byte(entry, 3);
+    pz[i].pt = pz_pending_pt; pz_pending_pt = 0;
+    pz[i].fw = pz_u16(entry, 12); pz[i].fh = pz_u16(entry, 14);
+    pz[i].w = pz_u16(entry, 16);  pz[i].h = pz_u16(entry, 18);
+    pz[i].x = pz_u16(entry, 20);  pz[i].y = pz_u16(entry, 22);
+}
+static int pz_find(u8 *img, u32 hw, u32 hh, u32 *cx, u32 *cy);
+__attribute__((used)) static void pz_centre(u32 *pt, u32 hw, u32 hh, u8 *img)
+{
+    u32 cx = hw, cy = hh;
+    pz_moved = 0;
+    if (!fz_off) pz_find(img, hw, hh, &cx, &cy);
+    pt[0] = cx; pt[1] = cy;
+}
+/* Browsing while zoomed: for a picture of the same size CreateZoomOriginalImage keeps the previous
+ * centre ([zp+0x60] -> [zp+0x14], "strdne r0,r1,[r4,#0x14]" at 0x40911FDC). Unless the arrows moved
+ * the view, use this picture's focus point instead (centre if it has none). */
+__attribute__((used)) static void pz_keep(u8 *zp, u8 *img)
+{
+    u32 *c = (u32 *)(zp + 0x14), *saved = (u32 *)(zp + 0x60);
+    u32 hw = *(u32 *)(zp + 0x20) / 2, hh = *(u32 *)(zp + 0x24) / 2, cx = hw, cy = hh;
+    if (fz_off || pz_moved || !hw || !hh) { c[0] = saved[0]; c[1] = saved[1]; return; }
+    pz_find(img, hw, hh, &cx, &cy);
+    c[0] = cx; c[1] = cy;
+}
+__attribute__((naked, used)) static void pz_keep_stub(void)
+{
+    __asm__ volatile("push {r0, r1, r2, r3, r12, lr}\n"
+                     "mov r0, r4\n"
+                     "mov r1, r9\n"
+                     "bl pz_keep\n"
+                     "pop {r0, r1, r2, r3, r12, lr}\n"
+                     "bx lr\n");
+}
+static int pz_find(u8 *img, u32 hw, u32 hh, u32 *pcx, u32 *pcy)
+{
+    const u32 *a = (const u32 *)(img + 0x270);
+    u32 i, cx, cy;
+    for (i = 0; i < NPZ; i++) {
+        if (!pz[i].mask[0] && !pz[i].mask[1] && !pz[i].mask[2] && !pz[i].mask[3]) continue;
+        u32 h = pz_hash(a, pz[i].mask);
+        if (h == pz[i].key && pz[i].lv == 1 && pz[i].fw && pz[i].fh && pz[i].w && pz[i].h &&
+            pz[i].x < 2 * pz[i].fw && pz[i].y < 2 * pz[i].fh) {
+            cx = udiv((2u * pz[i].x + pz[i].w) * hw, pz[i].fw);   /* (x + w/2) / fw * 2hw */
+            cy = udiv((2u * pz[i].y + pz[i].h) * hh, pz[i].fh);
+            if (cx > 2 * hw) cx = 2 * hw;
+            if (cy > 2 * hh) cy = 2 * hh;
+            *pcx = cx; *pcy = cy;
+            return 1;
+        }
+        if (h == pz[i].key && pz[i].lv == 0 && pz[i].pt) {   /* viewfinder: AF point */
+            *pcx = udiv(vf_tab[pz[i].pt - 1][0] * 2 * hw, 1000);
+            *pcy = udiv(vf_tab[pz[i].pt - 1][1] * 2 * hh, 1000);
+            return 1;
+        }
+    }
+    return 0;
+}
+__attribute__((naked, used)) static void pz_zoom_stub(void)
+{
+    __asm__ volatile("mov r3, r9\n"
+                     "b pz_centre\n");
 }
 
 /* ---- Av exposure: the release request PermitMirrorUp 0x40560F74(drive, av, a2, a3, a4, a5, tv, ...)
@@ -864,7 +1002,40 @@ static u32 tv_disp_wrap(void *it, u32 n)
     return (u32)(t < 0x10 ? 0x10 : t);
 }
 
-static u8 hooks_on;
+/* ---- the patches, installed one per poll ---- */
+#ifndef INSTALL_POLLS
+#define INSTALL_POLLS 80                 /* ~9 s after loading */
+#endif
+static u8 inst_step;
+#define NINST 21
+static const char *install_step(u32 n)
+{
+    switch (n) {
+    case 0:  return patch_word(EXIF_SETENTRY_VT, 0x40460F80u, (u32)&exif_setentry_hook);
+    case 1:  return patch_word(MN_SETENTRY_VT, 0x404DB040u, (u32)&mn_setentry_hook);
+    case 2:  return call_patch(0x4046C8E4, b_to(0x4046C8E4, 0x405B7804u), (u32)&add_after_a40c, 0);
+    case 3:  return call_patch(0x40465404, b_to(0x40465404, 0x405B7804u), (u32)&add_after_a40c, 0);
+    case 4:  return bl_patch(0x403DA08C, 0x4062B924u, (u32)&rear_role_wrap);
+    case 5:  return bl_patch(0x4071BDD4, 0x4062C9C0u, (u32)&ap_f10_wrap);
+    case 6:  return bl_patch(0x40691564, 0x4062C9C0u, (u32)&ap_f10_wrap);
+    case 7:  return call_patch(0x4071BDC0, 0xE3560000u /* cmp r6,#0 */, (u32)&cmp_r6_stub, 1);
+    case 8:  return call_patch(0x40691550, 0xE3580000u /* cmp r8,#0 */, (u32)&cmp_r8_stub, 1);
+    case 9:  return bl_patch(0x4071F690, 0x4062C9C0u, (u32)&ap_f10_wrap);
+    case 10: return call_patch(0x4071F67C, 0xE3550000u /* cmp r5,#0 */, (u32)&cmp_r5_stub, 1);
+    case 11: return bl_patch(0x406D8C80, 0x4062C9C0u, (u32)&ap_f10_wrap);
+    case 12: return call_patch(0x406D8C6C, 0xE3550000u /* cmp r5,#0 */, (u32)&cmp_r5_stub, 1);
+    case 13: return bl_patch(0x402625C0, 0x40560F74u, (u32)&pmu_wrap);
+    case 14: return bl_patch(0x40563690, 0x40563370u, (u32)&tv_count_wrap);
+    case 15: return bl_patch(0x4062C844, 0x40631FB4u, (u32)&tv_disp_wrap);
+    case 16: return call_patch(0x406E5EC4, 0xE1D406BCu /* ldrh r0,[r4,#0x6c] */, (u32)&fz_review_stub, 0);
+    case 17: return call_patch(0x4045A4C0, bl_to(0x4045A4C0, 0x4045948Cu) & 0x0FFFFFFFu /* bleq */, (u32)&pz_read_wrap, 1);
+    case 18: return bl_patch(0x40912030, 0x40650CE8u, (u32)&pz_zoom_stub);
+    case 19: return call_patch(0x40911FDC, 0x11C401F4u /* strdne r0,r1,[r4,#0x14] */, (u32)&pz_keep_stub, 1);
+    case 20: return call_patch(0x4045A54C, bl_to(0x4045A54C, 0x40459DC4u), (u32)&pz_af_wrap, 1);
+    }
+    return 0;
+}
+
 static u16 warn_until;
 int k1poll(int argc, char **argv)
 {
@@ -872,23 +1043,16 @@ int k1poll(int argc, char **argv)
     polls++;
     if (state_dirty && (u16)(polls - dirty_at) >= 30) save_state();   /* ~3 s after the last change */
     if (!hooks_on) {
-        /* Install the patches only once the camera has finished starting: at least ~8 s after the
-         * module was loaded and with the status screen or Live View showing. (Before, k1poll
-         * returned at once, so poll 35 came ~0.5 s after loading, while the camera was still
-         * starting up.) */
+        /* Install the patches only once the camera has finished starting (at least ~8 s after the
+         * module was loaded, any screen but the start-up one), ONE patch per poll (~0.1 s apart). */
+        const char *e;
         fw_dly_tsk(100);
-        if (polls < 80 || (GUI_MODE != 1 && GUI_MODE != 3)) return 0;
-    }
-    if (!hooks_on && nlens) {
-        const char *e = exif_hook_install();
-        if (!e) e = lensmodel_install();
-        if (!e) e = dial_install();
-        if (!e) e = bl_patch(0x402625C0, 0x40560F74u, (u32)&pmu_wrap);
-        if (!e) e = bl_patch(0x40563690, 0x40563370u, (u32)&tv_count_wrap);
-        if (!e) e = bl_patch(0x4062C844, 0x40631FB4u, (u32)&tv_disp_wrap);
-        if (!e) e = call_patch(0x406E5EC4, 0xE1D406BCu /* ldrh r0,[r4,#0x6c] */, (u32)&fz_review_stub, 0);
-        hooks_on = 1;
-        if (e) msg = e;
+        if (polls >= 20 && GUI_MODE != 281 && GUI_MODE != 0 && !PWR_OFF && K_HOT) goto hot;   /* menu before the patches */
+        if (polls < INSTALL_POLLS || !nlens || GUI_MODE == 281 || GUI_MODE == 0) return 0;
+        e = install_step(inst_step);
+        if (e) { msg = e; hooks_on = 1; return 0; }
+        if (++inst_step >= NINST) hooks_on = 1;
+        return 0;
     }
     if (mismatch_new) {                    /* warning on OSD line 2 for ~3 s */
         mismatch_new = 0;
@@ -904,6 +1068,7 @@ int k1poll(int argc, char **argv)
         u32 i;
         for (i = 0; i < 10 && !(!PWR_OFF && K_HOT); i++) { rear_dial_step(); fw_dly_tsk(10); }
     }
+hot:
     if (!PWR_OFF && K_HOT) {               /* held ~1.5 s, timed here (the poll rate varies) */
         u32 i;
         for (i = 0; i < 150; i++) {
