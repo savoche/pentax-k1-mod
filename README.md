@@ -80,4 +80,4 @@ How it works and the firmware addresses: [docs/details.md](docs/details.md).
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE); see [NOTICE.md](NOTICE.md).
+[MIT](LICENSE), except `card/K1/FONT.BIN` (DejaVu/Bitstream Vera font licence); see [NOTICE.md](NOTICE.md).
