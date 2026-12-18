@@ -24,6 +24,14 @@ static void put_table(u32 idx, u32 v)
     fw_l2range((u32)&L1[idx], 4);           /* table VA = PA */
 }
 
+static u8 hooks_on;
+static u32 udiv(u32 n, u32 d)          /* no divide instruction on the Cortex-A9 */
+{
+    u32 q = 0, b;
+    if (!d) return 0;
+    for (b = 32; b-- > 0;) if ((n >> b) >= d) { n -= d << b; q |= 1u << b; }
+    return q;
+}
 static u32 num(u32 n, char *o)   /* decimal, returns length */
 {
     u32 i = 0;
@@ -120,7 +128,7 @@ static const char *patch_word(u32 addr, u32 old, u32 neu)
  * M = manual stop-down (M42 etc.). */
 #define fw_readfile  ((int (*)(const char *, void *, u32))0x4065AAD0)  /* reads <= size-0x30, zero-terminates */
 #define MAXLENS 32
-struct lens { char name[33]; u8 type; u16 fmax; u16 focal; };   /* fmax = F x 10 */
+struct lens { char name[33]; u8 type; u16 fmax; u16 focal, zmin; };   /* fmax = F x 10; zoom: zmin-focal mm */
 static struct lens lenses[MAXLENS];
 static u32 nlens;
 static int lens_sel;            /* 0 = none, else index + 1 */
@@ -151,6 +159,7 @@ static u32 parse_f10(const char *p, const char *e)   /* "1.7" "2" "5.6" -> 17 20
     return v * 10 + (frac ? frac - 1 : 0);
 }
 
+static u16 zoom_min;   /* set by focal_from_name: wide end of "10-20mm", 0 = prime */
 static u16 focal_from_name(const char *n)   /* number directly before "mm", else before " f/" */
 {
     const char *p;
@@ -159,6 +168,13 @@ static u16 focal_from_name(const char *n)   /* number directly before "mm", else
         if (p[0] == 'm' && p[1] == 'm' && p > n && is_digit(p[-1])) {
             const char *q = p; v = 0;
             while (q > n && is_digit(q[-1])) q--;
+            zoom_min = 0;
+            if (q - n >= 2 && q[-1] == '-' && is_digit(q[-2])) {      /* "10-20mm": a zoom */
+                const char *r = q - 1; u32 w = 0;
+                while (r > n && is_digit(r[-1])) r--;
+                while (r < q - 1) w = w * 10 + (u32)(*r++ - '0');
+                zoom_min = (u16)w;
+            }
             while (q < p) v = v * 10 + (u32)(*q++ - '0');
             return (u16)v;
         }
@@ -191,7 +207,9 @@ static void load_lenses(char *buf)
             l->fmax = (u16)parse_f10(c1 + 1, c2);
             while (t < end && *t == ' ') t++;
             l->type = (u8)((*t >= 'a' && *t <= 'z') ? *t - 32 : *t);
+            zoom_min = 0;
             l->focal = focal_from_name(l->name);
+            l->zmin = zoom_min < l->focal ? zoom_min : 0;
             if (i && l->fmax >= 5 && l->fmax <= 450 && (l->type == 'A' || l->type == 'S' || l->type == 'M')) nlens++;
         }
         line = end;
@@ -225,6 +243,7 @@ static int streq(const char *a, const char *b);
 #define fw_med_fputs   ((int (*)(int, const char **))0x409A0D10)
 #define fw_med_fclose  ((int (*)(int, const char **))0x4099E990)
 #define STATE_FILE     "C:\\K1\\STATE.TXT"
+static u16 cur_fl;    /* focal length in use (zoom profiles: the chosen step) */
 static u8 av_mode;    /* Av exposure: 0 off, 1 on (lens stops down at release, longer shutter time) */
 static u8 state_dirty;
 static u16 dirty_at;
@@ -240,6 +259,7 @@ static void save_state(void)
     i += num(cur_lens >= 0 ? cur_f : 0, line + i); line[i++] = ' ';
     line[i++] = 'A'; line[i++] = (char)('0' + av_mode); line[i++] = ' ';
     line[i++] = 'Z'; line[i++] = fz_off ? '0' : '1'; line[i++] = ' ';
+    line[i++] = 'L'; i += num(cur_fl % 10000, line + i); line[i++] = ' ';
     for (k = 0; n[k] && i < sizeof(line) - 1; k++) line[i++] = n[k];
     while (i < 60) line[i++] = ' ';   /* "w" doesn't truncate: overwrite what an older, longer line left */
     line[i] = 0;
@@ -253,7 +273,7 @@ static void mark_dirty(u16 now) { state_dirty = 1; dirty_at = now; }
 static void load_state(void)   /* after load_lenses */
 {
     char b[0x40 + 0x30];
-    u32 f = 0, i;
+    u32 f = 0, i, fl = 0;
     char *p = b, *nm;
     if (fw_readfile(STATE_FILE, b, sizeof(b)) <= 0) return;
     while (is_digit(*p)) f = f * 10 + (u32)(*p++ - '0');
@@ -262,6 +282,7 @@ static void load_state(void)   /* after load_lenses */
     while (*p == ' ') p++;
     if (p[0] == 'A' && p[1] >= '0' && p[1] <= '2' && p[2] == ' ') { av_mode = p[1] != '0'; p += 3; }
     if (p[0] == 'Z' && (p[1] == '0' || p[1] == '1') && p[2] == ' ') { fz_off = p[1] == '0'; p += 3; }
+    if (p[0] == 'L' && is_digit(p[1])) { u32 v = 0; p++; while (is_digit(*p)) v = v * 10 + (u32)(*p++ - '0'); if (*p == ' ') p++; fl = v; }
     nm = p;
     while (*p && *p != '\r' && *p != '\n') p++;
     *p = 0;
@@ -270,6 +291,7 @@ static void load_state(void)   /* after load_lenses */
         if (streq(lenses[i].name, nm)) {
             lens_sel = (int)i + 1;
             cur_f = (f >= lenses[i].fmax && f <= 450) ? (u16)f : lenses[i].fmax;
+            cur_fl = lenses[i].zmin && fl >= lenses[i].zmin && fl <= lenses[i].focal ? (u16)fl : lenses[i].focal;
             break;
         }
 }
@@ -559,7 +581,7 @@ static void clear_lines(void)
     fw_osdclr(3, av);
 }
 
-#define NITEMS 4      /* LENS, AV EXPOSURE, FOCUS ZOOM, CLOSE */
+#define NITEMS 5      /* LENS, FOCAL LENGTH, AV EXPOSURE, FOCUS ZOOM, CLOSE */
 #define W 22          /* menu line width: every line is padded, so the black boxes behind the
                          text form one panel and shorter text overwrites longer */
 static void sayp(const char *line, const char *text, int hi)
@@ -579,14 +601,86 @@ static void draw(void)
     sayp("1", "K-1 MOD " K1MOD_VERSION, 0);
     sayp("2", "", 0);
     sayp("3", l ? l->name : "NO LENS PROFILE", sel == 0);
-    sayp("4", av_mode ? "AV EXPOSURE  ON" : "AV EXPOSURE  OFF", sel == 1);
-    sayp("5", fz_off ? "FOCUS ZOOM   OFF" : "FOCUS ZOOM   ON", sel == 2);
-    sayp("6", "CLOSE", sel == 3);
-    sayp("7", msg ? msg : !profile_mismatch() ? "" :
+    {
+        char t[24] = "FOCAL LENGTH ";
+        u32 i = 13;
+        if (l && l->zmin) i = 6;               /* "FOCAL  135mm <>" fits the line */
+        if (l && cur_fl) { i += num(cur_fl % 10000, t + i); t[i++] = 'm'; t[i++] = 'm'; if (l->zmin) { t[i++] = ' '; t[i++] = '<'; t[i++] = '>'; } }
+        else { t[i++] = '-'; t[i++] = '-'; }
+        t[i] = 0;
+        sayp("4", t, sel == 1);
+    }
+    sayp("5", av_mode ? "AV EXPOSURE  ON" : "AV EXPOSURE  OFF", sel == 2);
+    sayp("6", fz_off ? "FOCUS ZOOM   OFF" : "FOCUS ZOOM   ON", sel == 3);
+    sayp("7", "CLOSE", sel == 4);
+    sayp("8", msg ? msg : !profile_mismatch() ? "" :
               lenses[cur_lens].type == 'S' ? "LAST PIC: M42 LENS" : "LAST PIC: K/M LENS", msg || profile_mismatch());
 }
 
 static u16 polls;
+static int log2q8(u32 x);
+static const u32 pow2_8th[8];
+/* ---- Shake Reduction focal length ("Input Focal Length") from the profile ----
+ * Setting 0x7E = index into the camera's 38-entry list. The camera menu writes it at 0x408D91BC with
+ * 0x4063C0A0(settings, 0x7E, index, slot), slot = item 0x5E of the store [helper+0x1C] (as
+ * 0x408D6718 reads it), on the menu's own settings object. The value reads back unchanged for a
+ * while (applied later), and the camera menu line only shows it later, but EXIF FocalLength (and
+ * so SR) uses it (body, 2026-12-18). */
+static const u16 sr_fl[38] = { 8, 10, 12, 15, 18, 20, 24, 28, 30, 35, 40, 45, 50, 55, 65, 70, 75, 85, 100,
+                               120, 135, 150, 180, 200, 250, 300, 350, 400, 450, 500, 550, 600, 700, 800,
+                               1000, 1200, 1600, 2000 };
+#define HELPER       ((u8 *)0x4124FBACu)
+#define fw_set_get   ((u32 (*)(void *, u32, u32))0x4063DA90)
+#define fw_set_put   ((void (*)(void *, u32, u32, u32))0x4063C0A0)
+static u32 sr_slot(void)
+{
+    u8 buf[0x30];
+    u32 v;
+    ((void (*)(void *))0x4063215C)(buf);
+    ((void (*)(void *, void *, u32))0x406322A8)(*(void **)(HELPER + 0x1C), buf, 0);
+    v = ((u32 (*)(void *, u32))0x406324C0)(buf, 0x5E) & 0xFF;
+    ((void (*)(void *))0x406324AC)(buf);
+    return v < 7 ? v : 0xFF;
+}
+static u32 sr_index(u32 f)              /* nearest entry; ties go to the shorter */
+{
+    u32 i, best = 0;
+    for (i = 1; i < 38; i++)
+        if ((sr_fl[i] > f ? sr_fl[i] - f : f - sr_fl[i]) < (sr_fl[best] > f ? sr_fl[best] - f : f - sr_fl[best]))
+            best = i;
+    return best;
+}
+static void set_sr_focal(void)
+{
+    /* the camera menu's settings object (its [this+0x28]); the helper's [+0xC] is another one, and
+     * writing there showed nothing. Static object 0x4126F8C4 (vtable 0x40D83574): +4 = that one. */
+    void *st = *(void **)0x4126F8C8u;
+    u32 slot, idx;
+    if ((u32)st < 0x41200000u || (u32)st >= 0x48000000u || ((u32)st & 3)) return;
+    if (cur_lens < 0 || !cur_fl || !st) return;
+    idx = sr_index(cur_fl);
+    slot = sr_slot();
+    if ((fw_set_get(st, 0x7E, slot) & 0xFF) != idx) fw_set_put(st, 0x7E, idx, slot);
+}
+/* zoom profiles: 3 steps for a zoom ratio <= 2, 4 for <= 3, 5 for <= 6, 6 above; log-spaced from end
+ * to end, snapped to the camera's list, duplicates dropped (as on the K-3) */
+static u32 zoom_steps(const struct lens *l, u16 *out)
+{
+    u32 a = l->zmin, b = l->focal, n, k, m = 0;
+    int la, lb;
+    if (!a || a >= b) { out[0] = b; return 1; }
+    n = b <= 2 * a ? 3 : b <= 3 * a ? 4 : b <= 6 * a ? 5 : 6;
+    la = log2q8(a); lb = log2q8(b);
+    for (k = 0; k < n; k++) {
+        /* geometric step a * (b/a)^(k/(n-1)), in log2 Q8, then snapped to the camera's list */
+        int L = la + udiv((u32)(lb - la) * k * 2 + (n - 1), 2 * (n - 1)), e = (L + 16) >> 5;   /* eighths */
+        u32 x = ((pow2_8th[e & 7] << (e >> 3)) + 0x8000u) >> 16;
+        u16 v = k == 0 ? (u16)a : k == n - 1 ? (u16)b : sr_fl[sr_index(x)];
+        if (!m || out[m - 1] != v) out[m++] = v;
+    }
+    return m;
+}
+
 static void change(int d)
 {
     mark_dirty(polls);
@@ -596,9 +690,22 @@ static void change(int d)
         if (n >= (int)nlens) n = -1;
         lens_sel = n + 1;
         cur_f = n >= 0 ? lenses[n].fmax : 0;
+        cur_fl = n >= 0 ? (lenses[n].zmin ? lenses[n].zmin : lenses[n].focal) : 0;
+        if (hooks_on) set_sr_focal();
     } else if (sel == 1) {
-        av_mode = !av_mode;
+        u16 st[8];
+        u32 m, i;
+        if (cur_lens < 0) return;
+        m = zoom_steps(&lenses[cur_lens], st);
+        for (i = 0; i < m && st[i] != cur_fl; i++) ;
+        if (i == m) i = 0;
+        else if (d > 0) i = i + 1 < m ? i + 1 : 0;
+        else i = i ? i - 1 : m - 1;
+        cur_fl = st[i];
+        if (hooks_on) set_sr_focal();
     } else if (sel == 2) {
+        av_mode = !av_mode;
+    } else if (sel == 3) {
         fz_off = !fz_off;
     }
 }
@@ -614,7 +721,6 @@ static int dial(u8 raw, u8 *prev, u8 *run)
     return n;
 }
 
-static u8 hooks_on;
 static void run_menu(void)
 {
     u8 prev = 0x10, k, e, rep = 0, fp = 0, fr = 0, rp = 0, rr = 0;   /* wait for Lock release first */
@@ -756,13 +862,6 @@ static void fz_snap(u8 *entry)
     fz.w  = (u16)(d[16] | d[17] << 8); fz.h  = (u16)(d[18] | d[19] << 8);
     fz.x  = (u16)(d[20] | d[21] << 8); fz.y  = (u16)(d[22] | d[23] << 8);
     fz.valid = 1;
-}
-static u32 udiv(u32 n, u32 d)          /* no divide instruction on the Cortex-A9 */
-{
-    u32 q = 0, b;
-    if (!d) return 0;
-    for (b = 32; b-- > 0;) if ((n >> b) >= d) { n -= d << b; q |= 1u << b; }
-    return q;
 }
 static void fz_vfpoint(u32 v) { fz.pt = vf_point(v); }
 __attribute__((used)) static void fz_centre(u8 *ivm)
@@ -1051,7 +1150,7 @@ int k1poll(int argc, char **argv)
         if (polls < INSTALL_POLLS || !nlens || GUI_MODE == 281 || GUI_MODE == 0) return 0;
         e = install_step(inst_step);
         if (e) { msg = e; hooks_on = 1; return 0; }
-        if (++inst_step >= NINST) hooks_on = 1;
+        if (++inst_step >= NINST) { hooks_on = 1; set_sr_focal(); }
         return 0;
     }
     if (mismatch_new) {                    /* warning on OSD line 2 for ~3 s */

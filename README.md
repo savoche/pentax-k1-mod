@@ -13,14 +13,14 @@ Sister project of [pentax-k3-mod](https://github.com/savoche/pentax-k3-mod) and
 
 | Feature | What it does | Status |
 |---|---|---|
-| Lens profiles | Your manual lenses in `K1\LENSES.TXT` (name, maximum aperture, type). The chosen lens is written to the pictures as the lens model (EXIF LensModel), and limits the aperture to the lens's maximum. Kept over power-off. | works |
+| Lens profiles | Your manual lenses in `K1\LENSES.TXT` (name, maximum aperture, type). The chosen lens is written to the pictures as the lens model (EXIF LensModel), limits the aperture to the lens's maximum and sets the Shake Reduction focal length (*Input Focal Length*, nearest value of the camera's list) from the number before `mm` in the name. A zoom (`24-105mm` in the name) gets a FOCAL line in the menu that steps through 3-6 focal lengths across its range. Kept over power-off. | works |
 | Aperture for lenses without contacts | With a K/M (type `S`) or M42 (type `M`) lens in Av or M, the **rear dial** sets the aperture you use, in 1/3 or 1/2 stops following C1 *EV Steps*. It is shown on the status screen and in Live View, and written to the pictures (EXIF FNumber, also shown in playback). | works |
 | Av exposure | With a K/M lens (type `S`) in **Av**, the lens stops down to the aperture set on its ring at the release, and the shutter time is lengthened from the open-aperture reading by the difference between the dialled aperture and the lens maximum. The status screen and Live View show the lengthened time, and it is written to the pictures (EXIF ExposureTime). Set the rear dial to the same aperture as the ring. On/off in the menu. | works |
 | Focus zoom | Zooming in with the rear dial in **instant review and in playback** opens at the focus point instead of the centre: the AF frame for Live View pictures, the selected AF point for viewfinder pictures (Select and the expanded modes; Auto opens in the centre). Browsing to the next picture while zoomed opens that picture at its own focus point, unless you moved the view with the arrows: then the position is kept, for comparing pictures, until you zoom in again. On/off in the menu. Idea from the K-3 II mod. | works |
 
 The menu opens when you **hold Lock for 1.5 s** (Lock has no function of its own unless the rear dial
 is turned while it is held). Up/down choose a line, the dials or left/right change it, OK/INFO/MENU/Lock
-close it. Lines: lens profile, AV EXPOSURE on/off, FOCUS ZOOM on/off, CLOSE. The title shows the version (`K-1 MOD 0.2`).
+close it. Lines: lens profile, FOCAL (focal length; zoom profiles: dials step through the zoom range), AV EXPOSURE on/off, FOCUS ZOOM on/off, CLOSE. The title shows the version (`K-1 MOD 0.3`).
 
 The camera records whether a lens without contacts is a K/M lens or an M42 lens (or none). The mod
 learns this from each picture: if the last picture shows an M42 lens with an `S` profile, or a K/M
@@ -34,7 +34,9 @@ gives a slightly brighter or darker picture than the meter expects.
 ## Lens list
 
 `K1\LENSES.TXT`, one lens per line: `name, maximum aperture, type`. Up to 32 lenses, names up to 32
-characters. The focal length is taken from the number before `mm` in the name.
+characters. The focal length is taken from the number before `mm` in the name; `24-105mm` makes it a
+zoom. The camera menu's *Input Focal Length* line may show the new value only later; pictures and
+Shake Reduction use it at once.
 
 - `S`: K-mount lens with an aperture lever but no A position (Pentax K, M, ...): aperture, EXIF and Av exposure.
 - `M`: lens that stops down itself (M42 on an adapter, ...): aperture and EXIF.

@@ -33,6 +33,15 @@
   (0x40D911AC → 0x404DB040) are wrapped: FNumber 0x829D, MakerNote 0x13, LensModel 0xA434 (a new
   entry added after 0xA40C at 0x4046C8E4 and 0x40465404), lens series from MakerNote LensType 0x3F.
 
+## Shake Reduction focal length
+- Input Focal Length = setting 0x7E, an index into the camera's 38-entry list (8 ... 2000 mm). The
+  camera menu writes it with 0x4063C0A0(settings, 0x7E, index, slot) (0x408D91BC) on its own settings
+  object, whose pointer is at 0x4126F8C8 (static object 0x4126F8C4); slot = item 0x5E of the store
+  [0x4124FBAC + 0x1C] (as 0x408D6718). Another settings object ([0x4124FBAC + 0xC]) looks the same but
+  writing there has no effect. Set when a profile or zoom step is chosen and when the patches go in.
+- Zoom steps: 3 steps for a zoom ratio up to 2, 4 up to 3, 5 up to 6, 6 above; geometric between the
+  ends, snapped to the camera's list.
+
 ## Av exposure
 - The release request PermitMirrorUp 0x40560F74 (called at 0x402625C0) gets av = 0 (stay open) in Av
   with a lens without A position. We send 0x48 (lever fully released, as in M).
