@@ -1106,7 +1106,7 @@ static u32 tv_disp_wrap(void *it, u32 n)
 #define INSTALL_POLLS 80                 /* ~9 s after loading */
 #endif
 static u8 inst_step;
-#define NINST 21
+#define NINST 24
 static const char *install_step(u32 n)
 {
     switch (n) {
@@ -1131,6 +1131,12 @@ static const char *install_step(u32 n)
     case 18: return bl_patch(0x40912030, 0x40650CE8u, (u32)&pz_zoom_stub);
     case 19: return call_patch(0x40911FDC, 0x11C401F4u /* strdne r0,r1,[r4,#0x14] */, (u32)&pz_keep_stub, 1);
     case 20: return call_patch(0x4045A54C, bl_to(0x4045A54C, 0x40459DC4u), (u32)&pz_af_wrap, 1);
+    /* ---- MF focus frame in Live View: the camera hides and freezes the contrast-AF frame when
+     * "is AF" 0x4062AE08(settings) is 0 (body lever at MF, or a lens without AF); these three
+     * checks are bypassed (the frame position at LV object +0xE0/+0xE2 is kept by the camera) */
+    case 21: return patch_word(0x4068EAF0, 0x0A00003Au, 0xE320F000u);  /* frame drawer 0x4068EAA8: MF hide -> nop */
+    case 22: return patch_word(0x4069994C, 0x0A00004Eu, 0xE320F000u);  /* AF-point button: MF refusal -> nop */
+    case 23: return patch_word(0x40699804, 0x0A00001Cu, 0x0A00000Eu);  /* magnifier: MF -> the AF "Select" path */
     }
     return 0;
 }

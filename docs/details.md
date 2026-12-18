@@ -67,3 +67,9 @@
   Arrow keys while zoomed (GUI mode 210) keep the position for the following pictures.
 - Viewfinder point positions (1/1000 of the picture) were measured from the K-1 viewfinder layout.
 
+## Focus frame in MF
+- "Is AF" = 0x4062AE08(settings), 0 for the lever at MF and for lenses without AF. Three of its
+  checks are changed: the LV frame drawer (0x4068EAF0 beq -> nop), the AF-point button
+  (0x4069994C beq -> nop) and the magnifier start (0x40699804: MF takes the Select path,
+  `beq 0x40699844`). The frame position (LV object +0xE0/+0xE2) is kept by the camera itself.
+
