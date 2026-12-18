@@ -73,3 +73,12 @@
   (0x4069994C beq -> nop) and the magnifier start (0x40699804: MF takes the Select path,
   `beq 0x40699844`). The frame position (LV object +0xE0/+0xE2) is kept by the camera itself.
 
+## Graphical menu
+- The rear screen's OSD is a 720x480 RGBA layer (LCD OSD1 registers at 0x200C7000, buffer address at
+  +0x440; pixel word 0xAABBGGRR). While the menu is open the mod shows its own buffer there (allocated
+  from memory pool 0, 0x4065A1A4) and puts the camera's back afterwards, as the KP launcher does. If
+  something switches the layer back while the menu is open, the mod takes it again.
+- Text: K1\FONT.BIN, two monospace fonts (13x27 and 10x21 px, 2 bits per pixel) made by
+  tools/mkfont.py from DejaVu Sans Mono.
+- MENU.BIN is built with -Os: the card script loads it with a 24 KB limit.
+

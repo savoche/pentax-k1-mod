@@ -5,7 +5,7 @@ import subprocess, struct, re, hashlib, sys, os
 EXTRA = os.environ.get('K1_CFLAGS', '').split()
 ROOT = os.path.dirname(os.path.abspath(__file__)); SRC = os.path.join(ROOT, 'src'); OUT = os.path.join(ROOT, 'build')
 os.makedirs(OUT, exist_ok=True)
-F = ['--target=armv7a-none-eabi', '-marm', '-mfloat-abi=soft', '-O2', '-ffreestanding', '-fno-builtin', '-nostdlib',
+F = ['--target=armv7a-none-eabi', '-marm', '-mfloat-abi=soft', '-Os', '-ffreestanding', '-fno-builtin', '-nostdlib',
      '-fno-pic', '-mno-movt', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
      '-mno-unaligned-access', '-Wall', '-Werror']
 CMDS = ['k1poll', 'k1lens']

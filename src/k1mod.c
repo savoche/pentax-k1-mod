@@ -721,25 +721,220 @@ static int dial(u8 raw, u8 *prev, u8 *run)
     return n;
 }
 
+
+/* ---- graphical menu ----
+ * The rear screen's OSD is a 720x480 RGBA layer (LCD OSD1, registers at 0x200C7000: +0x440 = buffer
+ * address). Like the KP launcher, we show our own buffer there while the menu is open and put the
+ * camera's back afterwards. Text comes from K1\FONT.BIN (two bitmap fonts made by tools/mkfont.py);
+ * without it the old text menu is used. Pixels: u32 0xAABBGGRR. */
+#define OSD1_SA      (*(volatile u32 *)0x200C7440u)
+#define SCR_W 720
+#define SCR_H 480
+#define fw_pool_alloc ((u32 (*)(u32, u32, u32, u32))0x4065A1A4)
+struct font { u16 cw, ch, asc, first, count, rb; const u8 *g; };
+static struct font fnt[2];
+static u32 *fb, fb_old;
+static u8 gfx_ok;
+#define C_BG     0xFF1E1812u   /* dark slate */
+#define C_PANEL  0xFF2A221Au
+#define C_ACC    0xFF2080FFu   /* orange */
+#define C_TEXT   0xFFEBEBEBu
+#define C_DIM    0xFF8C8C8Cu
+#define C_DARK   0xFF100C08u
+static void gfx_load(void)
+{
+    u8 *b;
+    u32 i;
+    if (gfx_ok) return;
+    b = (u8 *)((fw_pool_alloc(*(u32 *)0x412011C4u, 0x6040, 0, 0) + 7) & ~7u);
+    if ((u32)b < 0x40000000u || fw_readfile("C:\\K1\\FONT.BIN", b, 0x6030) < 64) return;
+    if (b[0] != 'K' || b[1] != '1' || b[2] != 'F' || b[3] != 'N' || b[4] < 2) return;
+    for (i = 0; i < 2; i++) {
+        const u8 *h = b + 8 + 16 * i;
+        fnt[i].cw = (u16)(h[0] | h[1] << 8);  fnt[i].ch = (u16)(h[2] | h[3] << 8);
+        fnt[i].asc = (u16)(h[4] | h[5] << 8); fnt[i].first = (u16)(h[6] | h[7] << 8);
+        fnt[i].count = (u16)(h[8] | h[9] << 8); fnt[i].rb = (u16)(h[10] | h[11] << 8);
+        fnt[i].g = b + (h[12] | h[13] << 8 | h[14] << 16 | (u32)h[15] << 24);
+    }
+    fb = (u32 *)((fw_pool_alloc(*(u32 *)0x412011C4u, SCR_W * SCR_H * 4 + 64, 0, 0) + 31) & ~31u);
+    if ((u32)fb < 0x40000000u) { fb = 0; return; }
+    gfx_ok = 1;
+}
+static void rect(int x, int y, int w, int h, u32 c)
+{
+    int i, j;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > SCR_W) w = SCR_W - x;
+    if (y + h > SCR_H) h = SCR_H - y;
+    for (j = y; j < y + h; j++) { u32 *r = fb + j * SCR_W + x; for (i = 0; i < w; i++) r[i] = c; }
+}
+static void frame(int x, int y, int w, int h, u32 c)
+{
+    rect(x, y, w, 1, c); rect(x, y + h - 1, w, 1, c); rect(x, y, 1, h, c); rect(x + w - 1, y, 1, h, c);
+}
+static u32 blend(u32 bg, u32 fg, u32 a)       /* a = 0..3 */
+{
+    u32 w = a * 85, r = 0, sh;
+    for (sh = 0; sh < 24; sh += 8)
+        r |= (((((bg >> sh) & 0xFF) * (255 - w) + ((fg >> sh) & 0xFF) * w + 128) * 257 >> 16) & 0xFF) << sh;
+    return r | 0xFF000000u;
+}
+/* draws text at x,y (top), returns the x after it; max_x clips */
+static int text(int f, int x, int y, const char *s, u32 c, int max_x)
+{
+    const struct font *F = &fnt[f];
+    for (; *s; s++, x += F->cw) {
+        u32 ch = (u8)*s, gy, gx;
+        const u8 *g;
+        if (x + F->cw > max_x) break;
+        if (ch < F->first || ch >= (u32)F->first + F->count) ch = '?';
+        g = F->g + (ch - F->first) * F->ch * F->rb;
+        for (gy = 0; gy < F->ch; gy++) {
+            u32 *row = fb + (y + gy) * SCR_W + x;
+            for (gx = 0; gx < F->cw; gx++) {
+                u32 a = (g[gy * F->rb + (gx >> 2)] >> (6 - 2 * (gx & 3))) & 3;
+                if (a) row[gx] = a == 3 ? (c | 0xFF000000u) : blend(row[gx], c, a);
+            }
+        }
+    }
+    return x;
+}
+static int tlen(const char *s) { int n = 0; while (s[n]) n++; return n; }
+/* wraps help text over up to 'lines' lines of width w (font 1) */
+static void text_wrap(int x, int y, int w, const char *s, u32 c, int lines)
+{
+    int per = (int)udiv((u32)w, fnt[1].cw), n;
+    char line[80];
+    while (*s && lines-- > 0) {
+        int len = tlen(s), cut = len <= per ? len : per, i;
+        if (len > per) { i = per; while (i > 0 && s[i] != 0x20) i--; if (i > 0) cut = i; }
+        for (n = 0; n < cut && n < 79; n++) line[n] = s[n];
+        line[n] = 0;
+        text(1, x, y, line, c, x + w);
+        s += cut;
+        while (*s == ' ') s++;
+        y += fnt[1].ch + 2;
+    }
+}
+static void gfx_show(void)
+{
+    fw_dclean((u32)fb, SCR_W * SCR_H * 4);
+    if (OSD1_SA != (u32)fb) { fb_old = OSD1_SA; OSD1_SA = (u32)fb; }
+}
+static void gfx_hide(void) { if (fb_old && OSD1_SA == (u32)fb) OSD1_SA = fb_old; fb_old = 0; }
+
+/* menu model: tabs of items; an item is an id handled by change() / item_value() */
+enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_NONE };
+static const char *const tab_name[3] = { "lens", "shooting", "info" };
+static const u8 tab_items[3][3] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_NONE }, { IT_NONE } };
+static const char *const item_name[4] = { "profile", "focal length", "av exposure", "focus zoom" };
+static const char *const item_help[4] = {
+    "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
+    "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
+    "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
+    "Zoom in review and playback opens at the focus point: LV AF frame or the selected viewfinder AF point." };
+static u8 tab, row;
+static u32 nrows(void) { u32 n = 0; while (n < 3 && tab_items[tab][n] != IT_NONE) n++; return n; }
+static void item_value(u32 id, char *t)
+{
+    const struct lens *l = cur_lens >= 0 ? &lenses[cur_lens] : 0;
+    u32 i = 0;
+    switch (id) {
+    case IT_LENS:
+        { const char *n = l ? l->name : "none"; while (n[i] && i < 26) { t[i] = n[i]; i++; } } break;
+    case IT_FOCAL:
+        if (l && cur_fl) { i = num(cur_fl % 10000, t); t[i++] = 'm'; t[i++] = 'm'; if (l->zmin) { t[i++] = ' '; t[i++] = '<'; t[i++] = '>'; } }
+        else { t[i++] = '-'; t[i++] = '-'; }
+        break;
+    case IT_AV: { const char *v = av_mode ? "on" : "off"; while (v[i]) { t[i] = v[i]; i++; } } break;
+    case IT_FZ: { const char *v = fz_off ? "off" : "on"; while (v[i]) { t[i] = v[i]; i++; } } break;
+    }
+    t[i] = 0;
+}
+static void gfx_draw(void)
+{
+    u32 i, n = nrows();
+    char t[40];
+    rect(0, 0, SCR_W, SCR_H, C_BG);
+    /* header */
+    text(0, 24, 10, "K-1 MOD", C_ACC, 300);
+    text(1, 24 + 8 * fnt[0].cw, 15, "// settings", C_DIM, 400);
+    { const char *v = "v" K1MOD_VERSION "  fw 2.51"; text(1, SCR_W - 24 - tlen(v) * fnt[1].cw, 15, v, C_DIM, SCR_W); }
+    rect(24, 44, SCR_W - 48, 2, C_ACC);
+    /* tabs */
+    for (i = 0; i < 3; i++) {
+        int x = 24 + (int)i * 226, w = 216;
+        t[0] = '0'; t[1] = (char)('1' + i); t[2] = 0;
+        if (i == tab) rect(x, 56, w, 38, C_ACC); else frame(x, 56, w, 38, C_DIM);
+        text(1, x + 8, 66, t, i == tab ? C_DARK : C_DIM, x + w);
+        text(0, x + 8 + 3 * fnt[1].cw, 62, tab_name[i], i == tab ? C_DARK : C_TEXT, x + w);
+    }
+    /* content */
+    frame(24, 104, SCR_W - 48, 250, C_DIM);
+    if (tab == 2) {
+        int y = 120;
+        text(0, 44, y, "K-1 MOD " K1MOD_VERSION, C_TEXT, SCR_W - 40); y += 36;
+        t[0] = 0; i = num(nlens, t); t[i] = 0;
+        text(1, 44, y, "lens profiles loaded:", C_DIM, 400); text(1, 44 + 22 * fnt[1].cw, y, t, C_TEXT, SCR_W - 40); y += 28;
+        text(1, 44, y, hooks_on ? "camera patches: installed" : "camera patches: waiting for start-up", C_DIM, SCR_W - 40); y += 28;
+        text(1, 44, y, "front dial: tab   up/down: item", C_DIM, SCR_W - 40); y += 28;
+        text(1, 44, y, "rear dial / left/right: value   OK: close", C_DIM, SCR_W - 40);
+    }
+    for (i = 0; i < n; i++) {
+        u32 id = tab_items[tab][i];
+        int y = 116 + (int)i * 40, sel_ = i == row;
+        if (sel_) rect(32, y - 4, SCR_W - 64, 36, C_ACC);
+        t[0] = '0'; t[1] = (char)('1' + i); t[2] = 0;
+        text(1, 44, y + 4, t, sel_ ? C_DARK : C_DIM, 80);
+        text(0, 80, y, item_name[id], sel_ ? C_DARK : C_TEXT, 330);
+        item_value(id, t);
+        text(0, 330, y, t, sel_ ? C_DARK : C_ACC, SCR_W - 40);
+    }
+    /* help */
+    rect(24, 364, SCR_W - 48, 1, C_DIM);
+    if (msg) text(1, 24, 374, msg, C_ACC, SCR_W - 24);
+    else if (n) text_wrap(24, 374, SCR_W - 48, item_help[tab_items[tab][row]], C_TEXT, 4);
+    else text_wrap(24, 374, SCR_W - 48, "Hold Lock 1.5 s to open this menu. OK, MENU, INFO or Lock close it.", C_TEXT, 4);
+    gfx_show();
+}
+
 static void run_menu(void)
 {
     u8 prev = 0x10, k, e, rep = 0, fp = 0, fr = 0, rp = 0, rr = 0;   /* wait for Lock release first */
     u16 idle = 0;
     int d;
     pause_camera();
-    clear_lines();
-    sel = 0; msg = 0;
-    draw();
+    gfx_load();
+    msg = 0;
+    if (gfx_ok) { tab = 0; row = 0; gfx_draw(); }
+    else { clear_lines(); sel = 0; draw(); }
     for (;;) {
+        int fd, rd;
         fw_dly_tsk(10);
         if (PWR_OFF || ++idle > 6000) break;           /* switched off, or 60 s untouched */
         k = (u8)(K_UP | K_DOWN << 1 | K_LEFT << 2 | K_RIGHT << 3 | (K_INFO || K_MENU || K_LOCK || K_OK) << 4);
         e = k & ~prev;
         if (k & 0x0C & prev) { if (++rep > 40) { e |= k & 0x0C; rep = 32; } } else rep = 0;
         prev = k;
-        d = dial(KEYS[8], &fp, &fr) + dial(KEYS[9], &rp, &rr);
+        fd = dial(KEYS[8], &fp, &fr);
+        rd = dial(KEYS[9], &rp, &rr);
+        d = fd + rd;
         if (k || d) idle = 0;
         if (e & 0x10) break;
+        if (gfx_ok) {                      /* front dial: tab, up/down: item, rear dial or left/right: value */
+            u32 n = nrows();
+            if (fd) { tab = (u8)((tab + 3 + (fd > 0 ? 1 : 2)) % 3); row = 0; gfx_draw(); }
+            else if ((e & 0x01) && n) { row = row ? row - 1 : (u8)(n - 1); gfx_draw(); }
+            else if ((e & 0x02) && n) { row = (u8)(row + 1 < n ? row + 1 : 0); gfx_draw(); }
+            else if (((e & 0x0C) || rd) && n) {
+                if (!rd) rd = (e & 0x08) ? 1 : -1;
+                sel = tab_items[tab][row];
+                change(rd);
+                gfx_draw();
+            } else if (OSD1_SA != (u32)fb) gfx_show();   /* something put the camera's screen back */
+            continue;
+        }
         if (e & 0x01) { sel = sel ? sel - 1 : NITEMS - 1; draw(); }
         else if (e & 0x02) { sel = (u8)((sel + 1) % NITEMS); draw(); }
         else if ((e & 0x0C) || d) {
@@ -750,9 +945,9 @@ static void run_menu(void)
         }
     }
     if (state_dirty) save_state();
-    if (hooks_on && cur_lens >= 0) { const char *e = exif_hook_install(); if (!e) e = lensmodel_install(); if (e) { msg = e; draw(); fw_dly_tsk(2000); } }
+    if (hooks_on && cur_lens >= 0) { const char *e = exif_hook_install(); if (!e) e = lensmodel_install(); if (e) { msg = e; if (gfx_ok) gfx_draw(); else draw(); fw_dly_tsk(2000); } }
     while (!PWR_OFF && (K_UP || K_DOWN || K_LEFT || K_RIGHT || K_INFO || K_MENU || K_LOCK || K_OK)) fw_dly_tsk(10);
-    clear_lines();
+    if (gfx_ok) gfx_hide(); else clear_lines();
     resume_camera();
 }
 

@@ -20,8 +20,10 @@ Sister project of [pentax-k3-mod](https://github.com/savoche/pentax-k3-mod) and
 | Focus zoom | Zooming in with the rear dial in **instant review and in playback** opens at the focus point instead of the centre: the AF frame for Live View pictures, the selected AF point for viewfinder pictures (Select and the expanded modes; Auto opens in the centre). Browsing to the next picture while zoomed opens that picture at its own focus point, unless you moved the view with the arrows: then the position is kept, for comparing pictures, until you zoom in again. On/off in the menu. Idea from the K-3 II mod. | works |
 
 The menu opens when you **hold Lock for 1.5 s** (Lock has no function of its own unless the rear dial
-is turned while it is held). Up/down choose a line, the dials or left/right change it, OK/INFO/MENU/Lock
-close it. Lines: lens profile, FOCAL (focal length; zoom profiles: dials step through the zoom range), AV EXPOSURE on/off, FOCUS ZOOM on/off, CLOSE. The title shows the version (`K-1 MOD 0.4`).
+is turned while it is held). It is a full-screen panel: the front dial switches tabs (lens, shooting,
+info), up/down choose an item, the rear dial or left/right change its value, and a help text explains
+the selected item. OK, MENU, INFO or Lock close it. The title shows the version (`K-1 MOD 0.5`).
+It needs `K1\FONT.BIN` on the card; without it a plain text menu is used.
 
 The camera records whether a lens without contacts is a K/M lens or an M42 lens (or none). The mod
 learns this from each picture: if the last picture shows an M42 lens with an `S` profile, or a K/M
@@ -57,8 +59,8 @@ Helios 44-2 58mm f/2, 2, M
    Open the card door, switch on: the camera switches itself off after about 2 s (flag saved).
    Switch off, close the door, delete the two files.
    Undo: the same with `setup/script-mode-off/00077970.562`.
-2. **Copy the `card` folder's contents** (`script\startup.ttl`, `K1\MENU.BIN`, `K1\CMD.TXT`,
-   `K1\LENSES.TXT`) to the root of the card in slot 1, and edit `K1\LENSES.TXT`.
+2. **Copy the `card` folder's contents** (`script\startup.ttl`, `K1\MENU.BIN`, `K1\FONT.BIN`,
+   `K1\CMD.TXT`, `K1\LENSES.TXT`) to the root of the card in slot 1, and edit `K1\LENSES.TXT`.
 3. Switch on. After a few seconds the camera shows `MENU_LOADED` and `LENSES n`. The menu works
    from then on; the other features become active about 10-15 s after switch-on, once the camera
    has finished starting.

@@ -9,6 +9,11 @@ written to the camera's flash memory. `DEVELOP.MOD` is not included.
 Ricoh, Pentax and K-1 are trademarks of Ricoh Imaging Company, Ltd. This project is not affiliated
 with or endorsed by Ricoh Imaging.
 
+## Font
+
+`card/K1/FONT.BIN` is rendered from DejaVu Sans Mono (Bitstream Vera licence, DejaVu changes in the
+public domain); see [licenses/DejaVu-fonts.txt](licenses/DejaVu-fonts.txt).
+
 ## Origin
 
 The script-mode route (developer-mode file, `script\startup.ttl`, shell commands that load and register
