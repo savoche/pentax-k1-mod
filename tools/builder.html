@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>K-1 mod card builder</title>
+<style>
+  :root { --bg:#16181c; --panel:#20242a; --line:#343a43; --text:#e8eaed; --dim:#9aa1ab; --acc:#4f9dff; --ok:#4cc38a; --bad:#ff6b6b; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:32px 20px 48px; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  .sub { color:var(--dim); margin:0 0 24px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:18px 20px; margin:0 0 16px; }
+  #drop { border:2px dashed var(--line); border-radius:10px; padding:36px 16px; text-align:center; cursor:pointer; transition:border-color .15s, background .15s; }
+  #drop.over { border-color:var(--acc); background:#1d2633; }
+  #drop b { display:block; font-size:17px; margin-bottom:4px; }
+  #drop span { color:var(--dim); font-size:13px; }
+  button { background:var(--acc); color:#fff; border:0; border-radius:8px; padding:10px 20px; font:inherit; font-weight:600; cursor:pointer; }
+  button:disabled { background:#3a414b; color:var(--dim); cursor:default; }
+  #log { font:13px/1.6 ui-monospace, Consolas, monospace; white-space:pre-wrap; color:var(--dim); margin-top:12px; min-height:1.6em; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  ol { padding-left:22px; margin:8px 0 0; } li { margin:4px 0; }
+  code { background:#2a2f36; padding:1px 5px; border-radius:4px; font-size:13px; }
+  .small { color:var(--dim); font-size:13px; }
+  a { color:var(--acc); }
+</style>
+</head>
+<body>
+<main>
+  <h1>K-1 mod card builder</h1>
+  <p class="sub">pentax-k1-mod __VERSION__ · Pentax K-1 (Mark I), firmware 2.51 · nothing is flashed</p>
+
+  <div class="panel">
+    <div id="drop"><b>Drop the official K-1 firmware 2.51 here</b>
+      <span><code>k1_v251.zip</code> or <code>fwdc228b.bin</code> from Ricoh's download page · or click to choose</span></div>
+    <input id="file" type="file" accept=".zip,.bin" hidden>
+    <div style="margin-top:14px"><button id="build" disabled>Download card files (zip)</button></div>
+    <div id="log"></div>
+  </div>
+
+  <div class="panel">
+    <b>What happens</b>
+    <p class="small" style="margin:6px 0 0">Everything runs in your browser; the firmware is not uploaded anywhere. The builder
+      checks that the file is the official Mark I 2.51 firmware, takes the 10-byte developer-mode key
+      (<code>DEVELOP.MOD</code>) from it, and packs it with the mod's files. The key is not part of this page or the
+      repository.</p>
+  </div>
+
+  <div class="panel">
+    <b>The zip has three folders</b>
+    <ol>
+      <li><code>1_script_mode_on</code>: once. Card formatted in the camera, copy the two files to the card's root.
+        Open the card door, switch on; the camera switches itself off after about 2 s. Switch off, close the door,
+        delete the two files.</li>
+      <li><code>2_mod</code>: copy its contents (<code>script</code> and <code>K1</code>) to the card's root, edit
+        <code>K1\LENSES.TXT</code>, switch on. The camera shows <code>MENU_LOADED</code>.</li>
+      <li><code>3_uninstall</code>: script mode off, done the same way as step 1. Or just remove the
+        <code>script</code> folder from the card.</li>
+    </ol>
+    <p class="small">Use the card in slot 1. Details: <a href="https://github.com/savoche/pentax-k1-mod">github.com/savoche/pentax-k1-mod</a>.
+      Use at your own risk; this project is not affiliated with Ricoh Imaging.</p>
+  </div>
+</main>
+<script>
+"use strict";
+const VERSION = "__VERSION__";
+const FW_SHA = "a681fbff2ebe3d96b13b6e04a982b4bd93e043a7329d3ab607a5f62d3530674a"; // fwdc228b.bin, K-1 2.51
+const KEY_SHA = "0d622b3b4e26b183a0434f876f33cf56787c9b37c9b05e850f4be4a15c8ccf2d"; // sha256 of DEVELOP.MOD
+const KEY_OFF = 0x9F8309, KEY_LEN = 10;  // offset in the unpacked image
+const FILES = __FILES__;                 // path -> base64 (the mod's own files)
+
+const $ = id => document.getElementById(id);
+const log = (t, c) => { const s = document.createElement("div"); if (c) s.className = c; s.textContent = t; $("log").appendChild(s); };
+const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
+const sha256 = async d => hex(await crypto.subtle.digest("SHA-256", d));
+let card = null;
+
+// --- read fwdc228b.bin from a zip (local headers; stored or deflated) ---
+async function fromZip(u8) {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  let eocd = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 66000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error("not a readable zip");
+  let p = dv.getUint32(eocd + 16, true);
+  const n = dv.getUint16(eocd + 10, true);
+  for (let k = 0; k < n; k++) {
+    const meth = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+    const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+    const lho = dv.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nl));
+    if (/fwdc228b\.bin$/i.test(name)) {
+      const ds = lho + 30 + dv.getUint16(lho + 26, true) + dv.getUint16(lho + 28, true);
+      const raw = u8.subarray(ds, ds + csize);
+      if (meth === 0) return raw;
+      if (meth !== 8) throw new Error("unsupported zip compression");
+      const st = new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      return new Uint8Array(await new Response(st).arrayBuffer());
+    }
+    p += 46 + nl + xl + cl;
+  }
+  throw new Error("fwdc228b.bin not found in the zip");
+}
+
+// --- unpack the firmware's LZ77 block stream up to `need` bytes ---
+// Stream from 0x200: blocks of u16be length (0 = end, 0xE000 = 0x6000 stored bytes follow).
+// In a block: u16be flag word, MSB first; 0 = literal byte, 1 = two-byte back-reference:
+// length (b0 & 7) + 3 (10 = extended by following bytes until one is not 0xFF), distance ((b0 & 0xF8) << 5) | b1.
+function unpack(src, need) {
+  const out = new Uint8Array(need + 0x10000);
+  let o = 0, p = 0x200;
+  while (o < need) {
+    const len = (src[p] << 8) | src[p + 1]; p += 2;
+    if (len === 0) break;
+    if (len === 0xE000) { out.set(src.subarray(p, p + 0x6000), o); o += 0x6000; p += 0x6000; continue; }
+    if (len > 0x8000 || p + len > src.length) throw new Error("bad block at 0x" + (p - 2).toString(16));
+    const end = p + len - 2;
+    let mask = 0, flags = 0;
+    while (p < end) {
+      if (!mask) { flags = (src[p] << 8) | src[p + 1]; p += 2; mask = 0x8000; continue; }
+      if (flags & mask) {
+        const b0 = src[p], b1 = src[p + 1]; p += 2;
+        let n = (b0 & 7) + 3;
+        if (n === 10) { let b; do { b = src[p++]; n += b; } while (b === 0xFF); }
+        const d = ((b0 & 0xF8) << 5) | b1;
+        if (!d || d > o) throw new Error("bad reference");
+        for (let i = 0; i < n; i++, o++) out[o] = out[o - d];
+      } else out[o++] = src[p++];
+      mask >>>= 1;
+    }
+    p = end + 2;
+  }
+  if (o < need) throw new Error("image too short");
+  return out;
+}
+
+// --- tiny zip writer (stored) ---
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = d => { let c = ~0; for (let i = 0; i < d.length; i++) c = CRC[(c ^ d[i]) & 255] ^ (c >>> 8); return ~c >>> 0; };
+function zip(entries) {
+  const parts = [], cen = []; let off = 0;
+  const enc = new TextEncoder();
+  for (const [name, data] of entries) {
+    const nm = enc.encode(name), crc = crc32(data);
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(8, 0, true);
+    h.setUint16(12, 0x5A21, true); h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, data.length, true);
+    h.setUint16(26, nm.length, true);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true);
+    c.setUint16(14, 0x5A21, true); c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true);
+    c.setUint16(28, nm.length, true); c.setUint32(42, off, true);
+    parts.push(h, nm, data); cen.push(c, nm);
+    off += 30 + nm.length + data.length;
+  }
+  const csize = cen.reduce((s, x) => s + x.byteLength, 0);
+  const e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, entries.length, true); e.setUint16(10, entries.length, true);
+  e.setUint32(12, csize, true); e.setUint32(16, off, true);
+  return new Blob([...parts, ...cen, e], { type: "application/zip" });
+}
+
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const txt = s => new TextEncoder().encode(s.replace(/\n/g, "\r\n"));
+
+async function handle(file) {
+  $("log").textContent = ""; $("build").disabled = true; card = null;
+  try {
+    log("Reading " + file.name + " …");
+    let u8 = new Uint8Array(await file.arrayBuffer());
+    if (u8[0] === 0x50 && u8[1] === 0x4B) u8 = await fromZip(u8);
+    if (await sha256(u8) !== FW_SHA) throw new Error("this is not the official K-1 (Mark I) firmware 2.51 (fwdc228b.bin)");
+    log("Official K-1 firmware 2.51 ✓", "ok");
+    const key = unpack(u8, KEY_OFF + KEY_LEN).slice(KEY_OFF, KEY_OFF + KEY_LEN);
+    if (await sha256(key) !== KEY_SHA) throw new Error("developer-mode key not found");
+    log("Developer-mode key ✓", "ok");
+    const top = "K1-mod-" + VERSION + "/";
+    const entries = [[top + "README.txt", txt(README)]];
+    entries.push([top + "1_script_mode_on/DEVELOP.MOD", key], [top + "1_script_mode_on/00077970.562", b64(FILES["setup/script-mode-on/00077970.562"])]);
+    for (const k of Object.keys(FILES)) if (k.startsWith("card/")) entries.push([top + "2_mod/" + k.slice(5), b64(FILES[k])]);
+    entries.push([top + "3_uninstall/DEVELOP.MOD", key], [top + "3_uninstall/00077970.562", b64(FILES["setup/script-mode-off/00077970.562"])]);
+    card = zip(entries);
+    log("Ready: K1-mod-" + VERSION + ".zip", "ok");
+    $("build").disabled = false;
+  } catch (e) { log(e.message, "bad"); }
+}
+
+const README = `pentax-k1-mod ${VERSION} for the Pentax K-1 (Mark I), firmware 2.51. Nothing is flashed.
+
+1_script_mode_on  (once)
+  Format a card in the camera (slot 1). Copy DEVELOP.MOD and 00077970.562 to its root, nothing else.
+  Open the card door, switch on. The camera switches itself off after about 2 s (script mode saved).
+  Switch off, close the door, delete the two files.
+
+2_mod
+  Copy the folders script and K1 to the card's root. Edit K1\\LENSES.TXT for your lenses.
+  Switch on: the camera shows MENU_LOADED and LENSES n.
+
+3_uninstall
+  Script mode off: same as step 1 with these two files (no script folder on that card).
+  Or simply remove the script folder from the card.
+
+Known issue: USB to a computer does not work while script\\startup.ttl is on the card.
+More: https://github.com/savoche/pentax-k1-mod
+`;
+
+const drop = $("drop");
+drop.onclick = () => $("file").click();
+$("file").onchange = e => e.target.files[0] && handle(e.target.files[0]);
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); e.dataTransfer.files[0] && handle(e.dataTransfer.files[0]); };
+$("build").onclick = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(card); a.download = "K1-mod-" + VERSION + ".zip"; a.click(); };
+</script>
+</body>
+</html>

@@ -82,3 +82,17 @@
   tools/mkfont.py from DejaVu Sans Mono.
 - MENU.BIN is built with -Os: the card script loads it with a 24 KB limit.
 
+
+## Blinking focus peaking
+- Focus Peaking = setting 0x90 (movie: 0x1BD). The LV service 0x4057E2E0 reads it with 0x40628F50 at
+  0x4057E6CC and stores it at LV parameter block +0xE8; row select (0x4022B9D0), change detection
+  (0x4022BF4C) and the edge parameter compute (0x40230BD8) read that byte, so a change reloads the
+  edge-enhancement set.
+- The `bl` at 0x4057E6CC goes to `pk_wrap`, which returns 0 while bit 9 of get_tim's millisecond count
+  (low word 0x41211C58) is set: about 0.5 s on, 0.5 s off. Movie Live View blinks as well.
+
+## Card builder
+`docs/index.html` is made by `tools/mkbuilder.py` (run by build.py) from `tools/builder.html` and the
+files in `card/` and `setup/`. It checks the firmware file's sha256, unpacks the LZ77 block stream
+(format as documented by pentax-firmware-tool) up to the key at image offset 0x9F8309 and checks the
+key's sha256. Neither the firmware nor the key is in the page.

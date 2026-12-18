@@ -9,7 +9,8 @@
 #define L1          ((volatile u32 *)0x01000000)
 static u32 rq_tv2;
 static volatile u8 pz_moved;   /* arrows used in playback zoom since the last zoom start */
-static u8 fz_off;   /* focuszoom switched off in the menu (saved as "Z0") */
+static u8 fz_off;
+static u8 pk_steady;   /* focus peaking: 0 = blink (default), 1 = steady as stock; saved as "P1" */   /* focuszoom switched off in the menu (saved as "Z0") */
 static void tv_to_exif(u32 c, u32 *num, u32 *den, u32 *mn);
 
 static void say(const char *line, const char *text, const char *colour)
@@ -259,6 +260,7 @@ static void save_state(void)
     i += num(cur_lens >= 0 ? cur_f : 0, line + i); line[i++] = ' ';
     line[i++] = 'A'; line[i++] = (char)('0' + av_mode); line[i++] = ' ';
     line[i++] = 'Z'; line[i++] = fz_off ? '0' : '1'; line[i++] = ' ';
+    line[i++] = 'P'; line[i++] = pk_steady ? '1' : '0'; line[i++] = ' ';
     line[i++] = 'L'; i += num(cur_fl % 10000, line + i); line[i++] = ' ';
     for (k = 0; n[k] && i < sizeof(line) - 1; k++) line[i++] = n[k];
     while (i < 60) line[i++] = ' ';   /* "w" doesn't truncate: overwrite what an older, longer line left */
@@ -282,6 +284,7 @@ static void load_state(void)   /* after load_lenses */
     while (*p == ' ') p++;
     if (p[0] == 'A' && p[1] >= '0' && p[1] <= '2' && p[2] == ' ') { av_mode = p[1] != '0'; p += 3; }
     if (p[0] == 'Z' && (p[1] == '0' || p[1] == '1') && p[2] == ' ') { fz_off = p[1] == '0'; p += 3; }
+    if (p[0] == 'P' && (p[1] == '0' || p[1] == '1') && p[2] == ' ') { pk_steady = p[1] == '1'; p += 3; }
     if (p[0] == 'L' && is_digit(p[1])) { u32 v = 0; p++; while (is_digit(*p)) v = v * 10 + (u32)(*p++ - '0'); if (*p == ' ') p++; fl = v; }
     nm = p;
     while (*p && *p != '\r' && *p != '\n') p++;
@@ -707,6 +710,8 @@ static void change(int d)
         av_mode = !av_mode;
     } else if (sel == 3) {
         fz_off = !fz_off;
+    } else if (sel == 4) {
+        pk_steady = !pk_steady;
     }
 }
 
@@ -825,17 +830,18 @@ static void gfx_show(void)
 static void gfx_hide(void) { if (fb_old && OSD1_SA == (u32)fb) OSD1_SA = fb_old; fb_old = 0; }
 
 /* menu model: tabs of items; an item is an id handled by change() / item_value() */
-enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_NONE };
+enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_NONE };
 static const char *const tab_name[3] = { "lens", "shooting", "info" };
-static const u8 tab_items[3][3] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_NONE }, { IT_NONE } };
-static const char *const item_name[4] = { "profile", "focal length", "av exposure", "focus zoom" };
-static const char *const item_help[4] = {
+static const u8 tab_items[3][4] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_NONE }, { IT_NONE } };
+static const char *const item_name[5] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking" };
+static const char *const item_help[5] = {
     "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
     "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
-    "Zoom in review and playback opens at the focus point: LV AF frame or the selected viewfinder AF point." };
+    "Zoom in review and playback opens at the focus point: LV AF frame or the selected viewfinder AF point.",
+    "How Live View focus peaking (camera menu: Contrast Detection AF > Focus Peaking) shows edges: blinking or steady." };
 static u8 tab, row;
-static u32 nrows(void) { u32 n = 0; while (n < 3 && tab_items[tab][n] != IT_NONE) n++; return n; }
+static u32 nrows(void) { u32 n = 0; while (n < 4 && tab_items[tab][n] != IT_NONE) n++; return n; }
 static void item_value(u32 id, char *t)
 {
     const struct lens *l = cur_lens >= 0 ? &lenses[cur_lens] : 0;
@@ -849,6 +855,7 @@ static void item_value(u32 id, char *t)
         break;
     case IT_AV: { const char *v = av_mode ? "on" : "off"; while (v[i]) { t[i] = v[i]; i++; } } break;
     case IT_FZ: { const char *v = fz_off ? "off" : "on"; while (v[i]) { t[i] = v[i]; i++; } } break;
+    case IT_PK: { const char *v = pk_steady ? "steady" : "blink"; while (v[i]) { t[i] = v[i]; i++; } } break;
     }
     t[i] = 0;
 }
@@ -1300,8 +1307,20 @@ static u32 tv_disp_wrap(void *it, u32 n)
 #ifndef INSTALL_POLLS
 #define INSTALL_POLLS 80                 /* ~9 s after loading */
 #endif
+/* ---- blinking focus peaking ----
+ * The LV service 0x4057E2E0 reads "peaking on" (setting 0x90; 0x1BD in movie) with 0x40628F50 at
+ * 0x4057E6CC and stores it at LV parameter block +0xE8; the edge-enhancement code re-reads that
+ * flag and reloads its parameter set when it changes. Answering 0 in every other ~0.5 s phase
+ * (get_tim's millisecond count, low word at 0x41211C58) makes the peaking edges blink. */
+#define fw_peak_on ((u32 (*)(u32, u32, u32, u32))0x40628F50)
+static u32 pk_wrap(u32 a, u32 b, u32 c, u32 d)
+{
+    u32 r = fw_peak_on(a, b, c, d);
+    if (r && !pk_steady && (*(volatile u32 *)0x41211C58u & 0x200)) return 0;
+    return r;
+}
 static u8 inst_step;
-#define NINST 24
+#define NINST 25
 static const char *install_step(u32 n)
 {
     switch (n) {
@@ -1332,6 +1351,7 @@ static const char *install_step(u32 n)
     case 21: return patch_word(0x4068EAF0, 0x0A00003Au, 0xE320F000u);  /* frame drawer 0x4068EAA8: MF hide -> nop */
     case 22: return patch_word(0x4069994C, 0x0A00004Eu, 0xE320F000u);  /* AF-point button: MF refusal -> nop */
     case 23: return patch_word(0x40699804, 0x0A00001Cu, 0x0A00000Eu);  /* magnifier: MF -> the AF "Select" path */
+    case 24: return bl_patch(0x4057E6CC, 0x40628F50u, (u32)&pk_wrap);   /* focus peaking: blink */
     }
     return 0;
 }

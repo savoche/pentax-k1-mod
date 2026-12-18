@@ -50,3 +50,7 @@ assert len(out) + 0x30 <= 0x6000, len(out)
 dst = os.path.join(ROOT, 'card', 'K1', 'MENU.BIN')
 open(dst, 'wb').write(out)
 print('MENU.BIN', VER, len(out), 'bytes; module', len(img), 'bss', bss, 'relocs', len(rels), hashlib.sha256(out).hexdigest())
+
+if not os.environ.get('K1_CFLAGS'):
+    import subprocess, sys
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tools', 'mkbuilder.py')], check=True)

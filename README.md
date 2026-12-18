@@ -13,16 +13,17 @@ Sister project of [pentax-k3-mod](https://github.com/savoche/pentax-k3-mod) and
 
 | Feature | What it does | Status |
 |---|---|---|
-| Lens profiles | Your manual lenses in `K1\LENSES.TXT` (name, maximum aperture, type). The chosen lens is written to the pictures as the lens model (EXIF LensModel), limits the aperture to the lens's maximum and sets the Shake Reduction focal length (*Input Focal Length*, nearest value of the camera's list) from the number before `mm` in the name. A zoom (`24-105mm` in the name) gets a FOCAL line in the menu that steps through 3-6 focal lengths across its range. Kept over power-off. | works |
+| Lens profiles | Your manual lenses in `K1\LENSES.TXT` (name, maximum aperture, type). The chosen lens is written to the pictures as the lens model (EXIF LensModel), limits the aperture to the lens's maximum and sets the Shake Reduction focal length (*Input Focal Length*, nearest value of the camera's list) from the number before `mm` in the name. A zoom (`24-105mm` in the name) gets a FOCAL line in the menu that steps through 3-6 focal lengths across its range. Kept over power-off. **Shake Reduction:** the pictures record the new focal length, but it is not yet confirmed that Shake Reduction itself uses it; to be sure, also set *Input Focal Length* in the camera menu by hand. | works (SR unconfirmed) |
 | Aperture for lenses without contacts | With a K/M (type `S`) or M42 (type `M`) lens in Av or M, the **rear dial** sets the aperture you use, in 1/3 or 1/2 stops following C1 *EV Steps*. It is shown on the status screen and in Live View, and written to the pictures (EXIF FNumber, also shown in playback). | works |
 | Av exposure | With a K/M lens (type `S`) in **Av**, the lens stops down to the aperture set on its ring at the release, and the shutter time is lengthened from the open-aperture reading by the difference between the dialled aperture and the lens maximum. The status screen and Live View show the lengthened time, and it is written to the pictures (EXIF ExposureTime). Set the rear dial to the same aperture as the ring. On/off in the menu. | works |
 | Focus frame in MF | In Live View with manual focus (lever at MF, or a lens without AF) the AF frame stays visible and can be moved as in AF (AF Active Area *Select*: AF point button, then the arrows); the magnifier (OK) opens at the frame. The frame keeps its position over AF/MF switches and when the magnifier closes. | works |
+| Blinking focus peaking | With Focus Peaking on (camera menu: Contrast Detection AF > Focus Peaking), the peaking in Live View blinks (about 0.5 s on, 0.5 s off), which makes the highlighted edges easier to see. *blink / steady* in the menu (steady = as stock). Idea from the K-3 II mod. | works |
 | Focus zoom | Zooming in with the rear dial in **instant review and in playback** opens at the focus point instead of the centre: the AF frame for Live View pictures, the selected AF point for viewfinder pictures (Select and the expanded modes; Auto opens in the centre). Browsing to the next picture while zoomed opens that picture at its own focus point, unless you moved the view with the arrows: then the position is kept, for comparing pictures, until you zoom in again. On/off in the menu. Idea from the K-3 II mod. | works |
 
 The menu opens when you **hold Lock for 1.5 s** (Lock has no function of its own unless the rear dial
 is turned while it is held). It is a full-screen panel: the front dial switches tabs (lens, shooting,
 info), up/down choose an item, the rear dial or left/right change its value, and a help text explains
-the selected item. OK, MENU, INFO or Lock close it. The title shows the version (`K-1 MOD 0.5`).
+the selected item. OK, MENU, INFO or Lock close it. The title shows the version (`K-1 MOD 0.6`).
 It needs `K1\FONT.BIN` on the card; without it a plain text menu is used.
 
 The camera records whether a lens without contacts is a K/M lens or an M42 lens (or none). The mod
@@ -38,8 +39,9 @@ gives a slightly brighter or darker picture than the meter expects.
 
 `K1\LENSES.TXT`, one lens per line: `name, maximum aperture, type`. Up to 32 lenses, names up to 32
 characters. The focal length is taken from the number before `mm` in the name; `24-105mm` makes it a
-zoom. The camera menu's *Input Focal Length* line may show the new value only later; pictures and
-Shake Reduction use it at once.
+zoom. The camera menu's *Input Focal Length* line may show the new value only later; the pictures
+record it at once. Whether Shake Reduction itself uses the new value is not yet confirmed, so set
+*Input Focal Length* in the camera menu by hand as well when SR matters.
 
 - `S`: K-mount lens with an aperture lever but no A position (Pentax K, M, ...): aperture, EXIF and Av exposure.
 - `M`: lens that stops down itself (M42 on an adapter, ...): aperture and EXIF.
@@ -51,6 +53,13 @@ Helios 44-2 58mm f/2, 2, M
 ```
 
 ## Install
+
+**Easiest: the card builder.** Open [the builder page](https://savoche.github.io/pentax-k1-mod/)
+(or `docs/index.html` from this repository) and drop Ricoh's K-1 2.51 download (`k1_v251.zip`) on it.
+It runs in the browser only: it takes the developer-mode key `DEVELOP.MOD` from the firmware and makes a
+zip with three folders: `1_script_mode_on`, `2_mod` and `3_uninstall`, each with the steps below.
+
+By hand:
 
 1. **Switch script mode on (once).** Card in slot 1, formatted in the camera, with only two files in
    its root: `00077970.562` from `setup/script-mode-on/` and `DEVELOP.MOD`. `DEVELOP.MOD` is the
@@ -65,7 +74,7 @@ Helios 44-2 58mm f/2, 2, M
    from then on; the other features become active about 10-15 s after switch-on, once the camera
    has finished starting.
 
-The mod writes `K1\STATE.TXT` (chosen lens, aperture, Av exposure and focus zoom on/off). To stop using the mod,
+The mod writes `K1\STATE.TXT` (chosen lens, aperture, Av exposure, focus zoom and peaking settings). To stop using the mod,
 remove the `script` folder from the card (or switch script mode off).
 
 **Known issue:** USB to a computer does not work while `script\startup.ttl` is on the card. Use a card
