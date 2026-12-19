@@ -23,8 +23,9 @@ Sister project of [pentax-k3-mod](https://github.com/savoche/pentax-k3-mod) and
 The menu opens when you **hold Lock for 1.5 s** (Lock has no function of its own unless the rear dial
 is turned while it is held). It is a full-screen panel: the front dial switches tabs (lens, shooting,
 info), up/down choose an item, the rear dial or left/right change its value, and a help text explains
-the selected item. OK, MENU, INFO or Lock close it. The title shows the version (`K-1 MOD 0.6`).
-It needs `K1\FONT.BIN` on the card; without it a plain text menu is used.
+the selected item. OK, MENU, INFO or Lock close it. The title shows the version (`K-1 MOD 0.6.1`).
+If the rear screen is dark (switched off with INFO or timed out), the menu switches it on and back off
+when it closes. Over Live View the menu may flicker now and then. It needs `K1\FONT.BIN` on the card; without it a plain text menu is used.
 
 The camera records whether a lens without contacts is a K/M lens or an M42 lens (or none). The mod
 learns this from each picture: if the last picture shows an M42 lens with an `S` profile, or a K/M

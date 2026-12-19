@@ -96,3 +96,9 @@
 files in `card/` and `setup/`. It checks the firmware file's sha256, unpacks the LZ77 block stream
 (format as documented by pentax-firmware-tool) up to the key at image offset 0x9F8309 and checks the
 key's sha256. Neither the firmware nor the key is in the page.
+
+## Screen wake for the menu
+- ScreenControl = 0x4064BFA8(); IsOn 0x4064C3DC(sc); DisplayOn 0x4064CFC0(sc) (the stock key handler
+  0x405FBA74 calls it at 0x405FBE10 before its menu); DisplayOff 0x4064C428(sc, 0, 1).
+- The menu calls DisplayOn when IsOn is 0 (then waits 200 ms), re-checks about every 1.3 s, and
+  calls DisplayOff on close if it woke the screen.

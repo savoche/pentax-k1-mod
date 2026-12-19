@@ -906,12 +906,19 @@ static void gfx_draw(void)
     gfx_show();
 }
 
+/* ScreenControl: the stock key handler (0x405FBA74) wakes a dark rear screen with DisplayOn before its menu */
+#define fw_sc_get   ((u32 (*)(void))0x4064BFA8)
+#define fw_sc_ison  ((u32 (*)(u32))0x4064C3DC)
+#define fw_sc_on    ((void (*)(u32))0x4064CFC0)
+#define fw_sc_off   ((void (*)(u32, u32, u32))0x4064C428)
 static void run_menu(void)
 {
+    u32 sc = fw_sc_get(), woke = !fw_sc_ison(sc);
     u8 prev = 0x10, k, e, rep = 0, fp = 0, fr = 0, rp = 0, rr = 0;   /* wait for Lock release first */
     u16 idle = 0;
     int d;
     pause_camera();
+    if (woke) { fw_sc_on(sc); fw_dly_tsk(200); }
     gfx_load();
     msg = 0;
     if (gfx_ok) { tab = 0; row = 0; gfx_draw(); }
@@ -928,6 +935,7 @@ static void run_menu(void)
         rd = dial(KEYS[9], &rp, &rr);
         d = fd + rd;
         if (k || d) idle = 0;
+        if (!(idle & 127) && !fw_sc_ison(sc)) { fw_sc_on(sc); woke = 1; }   /* went dark while open */
         if (e & 0x10) break;
         if (gfx_ok) {                      /* front dial: tab, up/down: item, rear dial or left/right: value */
             u32 n = nrows();
@@ -955,6 +963,7 @@ static void run_menu(void)
     if (hooks_on && cur_lens >= 0) { const char *e = exif_hook_install(); if (!e) e = lensmodel_install(); if (e) { msg = e; if (gfx_ok) gfx_draw(); else draw(); fw_dly_tsk(2000); } }
     while (!PWR_OFF && (K_UP || K_DOWN || K_LEFT || K_RIGHT || K_INFO || K_MENU || K_LOCK || K_OK)) fw_dly_tsk(10);
     if (gfx_ok) gfx_hide(); else clear_lines();
+    if (woke) fw_sc_off(sc, 0, 1);          /* back to dark, as before */
     resume_camera();
 }
 
