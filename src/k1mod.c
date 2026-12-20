@@ -865,6 +865,7 @@ static u8 cal_run, cal_hold, cal_np, cal_nr, cal_ns, cal_lv, cal_dirty, cal_have
 static u16 cal_done;             /* steps left to show "done" */
 static s16 cal_buf[64], cal_pm[8], cal_rv[CAL_ROUNDS], cal_last;
 static s8 cal_sug, cal_spread, cal_now_;
+static u8 cal_lim;               /* suggestion clamped to the camera's -10..+10 */
 static s16 cal_d;
 static u8 cal_rn;                /* rounds behind the result */
 static u8 afw_st;                /* write row: 0 idle, 1 asked to confirm, 2 written, 3 refused */
@@ -958,6 +959,7 @@ static void cal_finish(void)
     d = median(cal_rv, cal_nr);
     now = cal_applied();
     sg = now - (d >= 0 ? (d + 1) >> 1 : -((1 - d) >> 1));   /* 2 units = 1 step */
+    cal_lim = sg > 10 || sg < -10;
     if (sg > 10) sg = 10;
     if (sg < -10) sg = -10;
     cal_d = (s16)d; cal_spread = (s8)(mx - mn > 127 ? 127 : mx - mn); cal_sug = (s8)sg; cal_now_ = (s8)now;
@@ -1134,9 +1136,9 @@ static void item_value(u32 id, char *t)
         break;
     case IT_SUG:
         if (cal_have) {
-            const char *v = cal_sug == cal_now_ ? " (keep, no change)" : " (now ";
+            const char *v = cal_lim ? " (limit; needs more)" : cal_sug == cal_now_ ? " (keep, no change)" : " (now ";
             i += (u32)snum(cal_sug, t); while (*v) t[i++] = *v++;
-            if (cal_sug != cal_now_) { i += (u32)snum(cal_now_, t + i); t[i++] = ')'; }
+            if (!cal_lim && cal_sug != cal_now_) { i += (u32)snum(cal_now_, t + i); t[i++] = ')'; }
         } else { t[i++] = '-'; }
         break;
     case IT_CUR:
