@@ -541,6 +541,7 @@ static const char *exif_hook_install(void)
 #define K_INFO   (!(KEYS[0] & 0x20))
 #define K_LOCK   (!(KEYS[1] & 0x40))
 #define K_MENU   (!(KEYS[5] & 0x40))
+#define K_HALF   (!(KEYS[5] & 0x10))   /* shutter half-press */
 #define PWR_OFF  (KEYS[5] & 0x80)
 #ifdef EMU_HOTKEY_INFO          /* emulator test build: the emulator has no Lock button */
 #define K_HOT    K_INFO
@@ -684,8 +685,10 @@ static u32 zoom_steps(const struct lens *l, u16 *out)
     return m;
 }
 
+static void cal_toggle(void);
 static void change(int d)
 {
+    if (sel >= 5) { if (sel == 5) cal_toggle(); return; }
     mark_dirty(polls);
     if (sel == 0) {
         int n = cur_lens + d;
@@ -829,17 +832,161 @@ static void gfx_show(void)
 }
 static void gfx_hide(void) { if (fb_old && OSD1_SA == (u32)fb) OSD1_SA = fb_old; fb_old = 0; }
 
+#define GUI_MODE       (*(volatile u16 *)0x41225B6Cu)   /* mode manager 0x412221F0 + 0x397C */
+
+/* ---- AF fine adjustment: measure and suggest (reads memory only, writes nothing) ----
+ * The AF processor's defocus for the selected point is an s16 at (*0x401803B0) + 0xB4 (A's memory):
+ * negative near focus, ~8 units per Fine Adjustment step. With the lens focused by Live View contrast AF
+ * and then locked in MF, the viewfinder reading shows how far phase detect is from it. */
+typedef short s16;
+typedef signed char s8;
+#define fw_dcleaninv ((void (*)(u32, u32))0x4091CCD0)   /* svc 13: clean+invalidate L1 D range */
+#define fw_getset    ((u32 (*)(u32, u32, u32))0x4063DA90)
+static u32 rd_a(u32 a)
+{
+    u32 st = irq_off(), v;
+    fw_dcleaninv(a, 4);
+    v = *(volatile u32 *)a;
+    irq_restore(st);
+    return v;
+}
+static int a_defocus(int *d)
+{
+    u32 p = rd_a(0x401803B0u);
+    if (!((p >= 0xBFC00000u) || (p >= 0x40100000u && p < 0x40200000u))) return 0;
+    *d = (s16)rd_a(p + 0xB4);
+    return 1;
+}
+#define CAL_ROUNDS 3
+#define CAL_SETTLE 30            /* ~300 ms of each press is ignored */
+static u8 cal_run, cal_hold, cal_np, cal_nr, cal_ns, cal_lv, cal_dirty, cal_have, cal_mode;
+static u16 cal_done;             /* steps left to show "done" */
+static s16 cal_buf[64], cal_pm[8], cal_rv[CAL_ROUNDS], cal_last;
+static s8 cal_sug, cal_spread, cal_now_;
+static s16 cal_d;
+static u8 cal_rn;                /* rounds behind the result */
+
+static int median(s16 *a, u32 n)
+{
+    u32 i, j;
+    for (i = 1; i < n; i++) { s16 v = a[i]; for (j = i; j && a[j - 1] > v; j--) a[j] = a[j - 1]; a[j] = v; }
+    return a[n / 2];
+}
+static int cal_applied(void)     /* correction the AF processor uses now */
+{
+    return *(volatile u8 *)0x41602080u ? (s8)*(volatile u8 *)0x41602081u : 0;
+}
+static void cal_refresh(void)    /* 0 Off, 1 Apply All, 2 Apply One */
+{
+    u32 s1 = *(volatile u32 *)0x4126F8C8u;
+    if (s1) cal_mode = (u8)(fw_getset(s1, 0x18B, 0xFF) & 3);
+}
+static int snum(int v, char *o)  /* signed decimal, returns length */
+{
+    u32 i = 0;
+    o[i++] = v < 0 ? '-' : '+';
+    i += num((u32)(v < 0 ? -v : v), o + i);
+    return (int)i;
+}
+static void cal_osd(const char *t, const char *col)
+{
+    say("3", t, col);
+}
+static void cal_status(void)
+{
+    char b[40];
+    u32 i = 0;
+    const char *s = " AF CAL R";
+    while (*s) b[i++] = *s++;
+    i += num(cal_nr + 1, b + i); b[i++] = '/'; i += num(CAL_ROUNDS, b + i);
+    b[i++] = ' '; b[i++] = 'P'; i += num(cal_np, b + i);
+    if (cal_np) { b[i++] = ' '; b[i++] = 'd'; i += (u32)snum(cal_last, b + i); }
+    b[i++] = ' '; b[i] = 0;
+    cal_osd(b, 0);
+}
+static void cal_clear(void)
+{
+    const char *av[4] = { "script_osdclr", "3", "3", 0 };
+    fw_osdclr(3, av);
+}
+static void cal_finish(void)
+{
+    char b[40];
+    u32 i = 0, k;
+    int d, mn, mx, now, sg;
+    cal_run = 0;
+    cal_refresh();
+    if (!cal_nr) { cal_clear(); return; }
+    mn = mx = cal_rv[0];
+    for (k = 1; k < cal_nr; k++) { if (cal_rv[k] < mn) mn = cal_rv[k]; if (cal_rv[k] > mx) mx = cal_rv[k]; }
+    d = median(cal_rv, cal_nr);
+    now = cal_applied();
+    sg = now - (d >= 0 ? (d + 4) >> 3 : -((4 - d) >> 3));
+    if (sg > 10) sg = 10;
+    if (sg < -10) sg = -10;
+    cal_d = (s16)d; cal_spread = (s8)(mx - mn > 127 ? 127 : mx - mn); cal_sug = (s8)sg; cal_now_ = (s8)now;
+    cal_rn = cal_nr; cal_have = 1;
+    { const char *s = " AF CAL DONE: set "; while (*s) b[i++] = *s++; }
+    i += (u32)snum(sg, b + i);
+    { const char *s = " (menu) "; while (*s) b[i++] = *s++; }
+    b[i] = 0;
+    cal_osd(b, "1");
+    cal_done = 400;
+}
+static void cal_close_round(void)
+{
+    cal_rv[cal_nr++] = (s16)median(cal_pm, cal_np);
+    cal_np = 0;
+    if (cal_nr >= CAL_ROUNDS) cal_finish(); else cal_dirty = 1;
+}
+static void cal_toggle(void)
+{
+    if (cal_run) {
+        if (cal_np >= 2 && cal_nr < CAL_ROUNDS) cal_close_round();
+        if (cal_run) cal_finish();
+        return;
+    }
+    cal_run = 1; cal_hold = cal_np = cal_nr = cal_ns = 0; cal_lv = 0; cal_done = 0;
+    cal_refresh();
+    cal_dirty = 1;
+}
+/* called every ~10 ms from k1poll */
+static void cal_step(void)
+{
+    u32 m = GUI_MODE;
+    if (cal_done && !--cal_done) cal_clear();
+    if (!cal_run) return;
+    if (m == 3) {
+        if (cal_hold) { cal_hold = 0; cal_ns = 0; }
+        if (!cal_lv) { cal_lv = 1; if (cal_np >= 2) cal_close_round(); else if (cal_np) { cal_np = 0; cal_dirty = 1; } }
+    } else if (m != 81 && m != 30 && m != 281 && m && K_HALF && !PWR_OFF) {
+        int d;
+        cal_lv = 0;
+        if (cal_hold < 255) cal_hold++;
+        if (cal_hold > CAL_SETTLE && cal_ns < 64 && a_defocus(&d)) cal_buf[cal_ns++] = (s16)d;
+    } else if (cal_hold) {
+        cal_hold = 0;
+        if (cal_ns >= 3 && cal_np < 8) { cal_last = (s16)median(cal_buf, cal_ns); cal_pm[cal_np++] = cal_last; cal_dirty = 1; }
+        cal_ns = 0;
+    }
+    if (cal_run && cal_dirty) { cal_dirty = 0; cal_status(); }
+}
+
 /* menu model: tabs of items; an item is an id handled by change() / item_value() */
-enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_NONE };
-static const char *const tab_name[3] = { "lens", "shooting", "info" };
-static const u8 tab_items[3][4] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_NONE }, { IT_NONE } };
-static const char *const item_name[5] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking" };
-static const char *const item_help[5] = {
+enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SUG, IT_CUR, IT_NONE };
+static const char *const tab_name[4] = { "lens", "shooting", "af adjust", "info" };
+static const u8 tab_items[4][5] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_NONE }, { IT_CAL, IT_RES, IT_SUG, IT_CUR, IT_NONE }, { IT_NONE } };
+static const char *const item_name[9] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "suggested", "applied now" };
+static const char *const item_help[9] = {
     "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
     "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
     "Zoom in review and playback opens at the focus point: LV AF frame or the selected viewfinder AF point.",
-    "How Live View focus peaking (camera menu: Contrast Detection AF > Focus Peaking) shows edges: blinking or steady." };
+    "How Live View focus peaking (camera menu: Contrast Detection AF > Focus Peaking) shows edges: blinking or steady.",
+    "Tripod, flat target at 50x focal length, wide open, centre AF point. Per round: Live View, half-press, lever to MF, leave LV, half-press 3-5x. 3 rounds, then enter the value in the camera menu.",
+    "Median defocus of the phase-detect AF after Live View focus (about 8 units = one step), the spread between rounds and the rounds used. A spread over 8 means: repeat.",
+    "Enter this under Custom menu > AF Fine Adjustment > Apply One. The camera is not changed by this menu; it already allows for the correction in use.",
+    "The correction the AF is using now (Fine Adjustment mode in brackets). Lens-specific: Apply One is stored per lens." };
 static u8 tab, row;
 static u32 nrows(void) { u32 n = 0; while (n < 4 && tab_items[tab][n] != IT_NONE) n++; return n; }
 static void item_value(u32 id, char *t)
@@ -855,6 +1002,28 @@ static void item_value(u32 id, char *t)
         break;
     case IT_AV: { const char *v = av_mode ? "on" : "off"; while (v[i]) { t[i] = v[i]; i++; } } break;
     case IT_FZ: { const char *v = fz_off ? "off" : "on"; while (v[i]) { t[i] = v[i]; i++; } } break;
+    case IT_CAL: { const char *v = cal_run ? "stop" : "start"; while (v[i]) { t[i] = v[i]; i++; } } break;
+    case IT_RES:
+        if (cal_run) {
+            t[i++] = 'R'; i += num(cal_nr + 1, t + i); t[i++] = '/'; i += num(CAL_ROUNDS, t + i);
+            t[i++] = ' '; t[i++] = 'P'; i += num(cal_np, t + i);
+        } else if (cal_have) {
+            const char *v = " (spread ";
+            i += (u32)snum(cal_d, t); while (*v) t[i++] = *v++;
+            i += num((u32)cal_spread, t + i); v = ", rounds "; while (*v) t[i++] = *v++;
+            i += num(cal_rn, t + i); t[i++] = ')';
+        } else { t[i++] = '-'; }
+        break;
+    case IT_SUG:
+        if (cal_have) {
+            const char *v = " (now ";
+            i += (u32)snum(cal_sug, t); while (*v) t[i++] = *v++;
+            i += (u32)snum(cal_now_, t + i); t[i++] = ')';
+        } else { t[i++] = '-'; }
+        break;
+    case IT_CUR:
+        { const char *v = cal_mode == 1 ? " (apply all)" : cal_mode == 2 ? " (apply one)" : " (off)";
+          i += (u32)snum(cal_applied(), t); while (*v) t[i++] = *v++; } break;
     case IT_PK: { const char *v = pk_steady ? "steady" : "blink"; while (v[i]) { t[i] = v[i]; i++; } } break;
     }
     t[i] = 0;
@@ -870,8 +1039,8 @@ static void gfx_draw(void)
     { const char *v = "v" K1MOD_VERSION "  fw 2.51"; text(1, SCR_W - 24 - tlen(v) * fnt[1].cw, 15, v, C_DIM, SCR_W); }
     rect(24, 44, SCR_W - 48, 2, C_ACC);
     /* tabs */
-    for (i = 0; i < 3; i++) {
-        int x = 24 + (int)i * 226, w = 216;
+    for (i = 0; i < 4; i++) {
+        int x = 24 + (int)i * 170, w = 162;
         t[0] = '0'; t[1] = (char)('1' + i); t[2] = 0;
         if (i == tab) rect(x, 56, w, 38, C_ACC); else frame(x, 56, w, 38, C_DIM);
         text(1, x + 8, 66, t, i == tab ? C_DARK : C_DIM, x + w);
@@ -879,7 +1048,7 @@ static void gfx_draw(void)
     }
     /* content */
     frame(24, 104, SCR_W - 48, 250, C_DIM);
-    if (tab == 2) {
+    if (tab == 3) {
         int y = 120;
         text(0, 44, y, "K-1 MOD " K1MOD_VERSION, C_TEXT, SCR_W - 40); y += 36;
         t[0] = 0; i = num(nlens, t); t[i] = 0;
@@ -939,7 +1108,7 @@ static void run_menu(void)
         if (e & 0x10) break;
         if (gfx_ok) {                      /* front dial: tab, up/down: item, rear dial or left/right: value */
             u32 n = nrows();
-            if (fd) { tab = (u8)((tab + 3 + (fd > 0 ? 1 : 2)) % 3); row = 0; gfx_draw(); }
+            if (fd) { tab = (u8)((tab + 4 + (fd > 0 ? 1 : 3)) % 4); row = 0; gfx_draw(); }
             else if ((e & 0x01) && n) { row = row ? row - 1 : (u8)(n - 1); gfx_draw(); }
             else if ((e & 0x02) && n) { row = (u8)(row + 1 < n ? row + 1 : 0); gfx_draw(); }
             else if (((e & 0x0C) || rd) && n) {
@@ -980,7 +1149,6 @@ static void run_menu(void)
 #define fw_rear_role   ((int (*)(void *))0x4062B924)
 #define fw_ap_known    ((int (*)(void *))0x40620AE4)
 #define fw_ap_f10      ((int (*)(void *))0x4062C9C0)
-#define GUI_MODE       (*(volatile u16 *)0x41225B6Cu)   /* mode manager 0x412221F0 + 0x397C */
 static volatile int rear_role1;     /* last rear-dial job + 1 (0 = not seen yet) */
 #define rear_role (rear_role1 - 1)
 
@@ -1370,6 +1538,7 @@ int k1poll(int argc, char **argv)
 {
     (void)argc; (void)argv;
     polls++;
+    if (!(polls & 31)) cal_refresh();
     if (state_dirty && (u16)(polls - dirty_at) >= 30) save_state();   /* ~3 s after the last change */
     if (!hooks_on) {
         /* Install the patches only once the camera has finished starting (at least ~8 s after the
@@ -1395,7 +1564,7 @@ int k1poll(int argc, char **argv)
     }
     if (hooks_on) {          /* ~100 ms of 10 ms steps, so no rear-dial click is missed */
         u32 i;
-        for (i = 0; i < 10 && !(!PWR_OFF && K_HOT); i++) { rear_dial_step(); fw_dly_tsk(10); }
+        for (i = 0; i < 10 && !(!PWR_OFF && K_HOT); i++) { rear_dial_step(); cal_step(); fw_dly_tsk(10); }
     }
 hot:
     if (!PWR_OFF && K_HOT) {               /* held ~1.5 s, timed here (the poll rate varies) */
