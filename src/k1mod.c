@@ -1014,7 +1014,7 @@ static void cal_step(void)
         if (cal_ns >= 3 && cal_np < 8) {
             cal_last = (s16)median(cal_buf, cal_ns); cal_pm[cal_np++] = cal_last; cal_dirty = 1;
             cal_beep(1);
-            if (cal_nr == CAL_ROUNDS - 1 && cal_np >= 5) cal_close_round();   /* last round: no LV needed */
+            if (cal_nr == CAL_ROUNDS - 1 && cal_np >= 3) cal_close_round();   /* last round: no LV needed */
         }
         cal_ns = 0;
     }
@@ -1094,7 +1094,7 @@ static const char *const item_help[10] = {
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
     "Zoom in review and playback opens at the focus point: LV AF frame or the selected viewfinder AF point.",
     "How Live View focus peaking (camera menu: Contrast Detection AF > Focus Peaking) shows edges: blinking or steady.",
-    "OK starts and closes the menu. Tripod, flat target at 50x focal length, wide open, centre point. Per round: LV, focus, lever MF, leave LV, half-press 3-5x. 3 rounds; the last ends after 5 presses.",
+    "OK starts and closes the menu. Tripod, flat target at 50x focal length, wide open, centre point. Per round: LV, focus, lever MF, leave LV, half-press 3x. 3 rounds; the last ends after 3 presses.",
     "How far the viewfinder AF is from the Live View focus, in Fine Adjustment steps, with the spread between rounds. Under 0.5 step: nothing to change. A spread over 1 step: repeat.",
     "The value to use: the correction in use now plus the measured error, rounded. Write it with the row below, or enter it under Custom menu > AF Fine Adjustment > Apply One.",
     "The correction the AF is using now (Fine Adjustment mode in brackets). Lens-specific: Apply One is stored per lens.",
