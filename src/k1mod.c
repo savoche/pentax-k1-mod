@@ -542,6 +542,7 @@ static const char *exif_hook_install(void)
 #define K_LOCK   (!(KEYS[1] & 0x40))
 #define K_MENU   (!(KEYS[5] & 0x40))
 #define K_HALF   (!(KEYS[5] & 0x10))   /* shutter half-press */
+#define K_AFB    (!(KEYS[5] & 0x01))   /* AF button (emulator: byte 5 bit 0) */
 #define PWR_OFF  (KEYS[5] & 0x80)
 #ifdef EMU_HOTKEY_INFO          /* emulator test build: the emulator has no Lock button */
 #define K_HOT    K_INFO
@@ -910,11 +911,15 @@ static void cal_clear(void)
     fw_osdclr(3, av);
 }
 #define MS_NOW (*(volatile u32 *)0x41211C58u)
-#define fw_stbeep ((int (*)(int, const char **))0x4099C8B0)   /* shell AUD_stbeep */
+/* Sound as in the shell's AUD_beep (0x4099C554): obj = 0x4049E91C(0x4049E758()), play 0x404EA2C4(obj, 1 = "af").
+ * (AUD_stbeep only stops a sound.) Plays only when the sound object is idle. */
+#define fw_aud_get   ((u32 (*)(void))0x4049E758)
+#define fw_aud_obj   ((u32 (*)(u32))0x4049E91C)
+#define fw_aud_play  ((u32 (*)(u32, u32))0x404EA2C4)
 static void cal_beep(u32 n)          /* the rear screen is usually dark in the viewfinder: beeps instead */
 {
-    const char *av[2] = { "AUD_stbeep", 0 };
-    while (n--) { fw_stbeep(1, av); if (n) fw_dly_tsk(150); }
+    u32 o = fw_aud_obj(fw_aud_get());
+    while (n--) { fw_aud_play(o, 1); if (n) fw_dly_tsk(250); }
 }
 /* event log K1\AFCAL.TXT (appended): "t_ms event mode a b" */
 static void cal_log(const char *ev, int a, int b)
@@ -994,7 +999,7 @@ static void cal_step(void)
     if (m == 3) {
         if (cal_hold) { cal_hold = 0; cal_ns = 0; }
         if (!cal_lv) { cal_lv = 1; if (cal_np >= 2) cal_close_round(); else if (cal_np) { cal_np = 0; cal_dirty = 1; } }
-    } else if (m != 81 && m != 30 && m != 281 && m && K_HALF && !PWR_OFF) {
+    } else if (m != 81 && m != 30 && m != 281 && m && (K_HALF || K_AFB) && !PWR_OFF) {
         int d;
         cal_lv = 0;
         if (cal_hold < 255) cal_hold++;
@@ -1029,10 +1034,10 @@ static const char *const item_help[9] = {
     "The correction the AF is using now (Fine Adjustment mode in brackets). Lens-specific: Apply One is stored per lens." };
 static u8 tab, row;
 static u32 nrows(void) { u32 n = 0; while (n < 4 && tab_items[tab][n] != IT_NONE) n++; return n; }
-static u32 steps10(int u, char *o)   /* units (8 per step) -> "+0.1" */
+static u32 steps10(int u, char *o, int sign)   /* units (8 per step) -> "+0.1" ("0.1" without sign) */
 {
     u32 i = 0, a = (u32)(u < 0 ? -u : u), t = (a * 10 + 4) >> 3;
-    o[i++] = u < 0 ? '-' : '+';
+    if (sign) o[i++] = u < 0 ? '-' : '+';
     i += num(t / 10, o + i); o[i++] = '.'; o[i++] = (char)('0' + t % 10);
     return i;
 }
@@ -1056,9 +1061,8 @@ static void item_value(u32 id, char *t)
             t[i++] = ' '; t[i++] = 'P'; i += num(cal_np, t + i);
         } else if (cal_have) {
             const char *v = " step (spread ";       /* in steps: 8 units = 1 step, shown to 0.1 */
-            i += steps10(cal_d, t); while (*v) t[i++] = *v++;
-            i += steps10(cal_spread, t + i); v = ", "; while (*v) t[i++] = *v++;
-            i += num(cal_rn, t + i); v = " rounds)"; while (*v) t[i++] = *v++;
+            i += steps10(cal_d, t, 1); while (*v) t[i++] = *v++;
+            i += steps10(cal_spread, t + i, 0); t[i++] = ')';
         } else { t[i++] = '-'; }
         break;
     case IT_SUG:
