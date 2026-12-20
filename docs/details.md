@@ -105,3 +105,16 @@ key's sha256. Neither the firmware nor the key is in the page.
   0x405FBA74 calls it at 0x405FBE10 before its menu); DisplayOff 0x4064C428(sc, 0, 1).
 - The menu calls DisplayOn when IsOn is 0 (then waits 200 ms), re-checks about every 1.3 s, and
   calls DisplayOff on close if it woke the screen.
+
+## AF fine-adjustment calibration
+- Viewfinder phase-detect defocus of the selected point: s16 at `[0x401803B0] + 0xB4` (image A memory,
+  read with clean+invalidate by address, IRQs off); near = negative; about 8 units per Fine Adjustment
+  step (Apply All +5 moved the reading by about +41 with the lens still). The reading already includes
+  the correction in use: shared bytes 0x41602080 (on) / 0x41602081 (s8 value).
+- Settings: mode id 0x18B (0 off, 1 apply all, 2 apply one), apply-all value id 0x4E0 (S1+0x616);
+  per-lens table S1+0x618 = count, then 10-byte entries {series, id (= EXIF LensType), 1, value, index}.
+- Procedure: samples while the shutter is half-pressed (KEYS[5] bit 4) or the AF button held
+  (KEYS[5] bit 0) outside Live View, skipping the first 300 ms; median per press (≥ 3 samples), per round
+  (≥ 2 presses, closed on entering Live View), and over 3 rounds; suggested = current − round(d / 8).
+- Beep: 0x404EA2C4(obj, 1) with obj = 0x4049E91C(0x4049E758()) (the play call of the shell's
+  AUD_beep; AUD_stbeep only stops a sound).
