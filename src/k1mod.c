@@ -909,6 +909,32 @@ static void cal_clear(void)
     const char *av[4] = { "script_osdclr", "3", "3", 0 };
     fw_osdclr(3, av);
 }
+#define MS_NOW (*(volatile u32 *)0x41211C58u)
+#define fw_stbeep ((int (*)(int, const char **))0x4099C8B0)   /* shell AUD_stbeep */
+static void cal_beep(u32 n)          /* the rear screen is usually dark in the viewfinder: beeps instead */
+{
+    const char *av[2] = { "AUD_stbeep", 0 };
+    while (n--) { fw_stbeep(1, av); if (n) fw_dly_tsk(150); }
+}
+/* event log K1\AFCAL.TXT (appended): "t_ms event mode a b" */
+static void cal_log(const char *ev, int a, int b)
+{
+    char l[64];
+    u32 i = 0;
+    const char *op[4] = { "MED_fopen", "C:\\K1\\AFCAL.TXT", "a", 0 };
+    const char *pu[3] = { "MED_fputs", l, 0 };
+    const char *cl[2] = { "MED_fclose", 0 };
+    { u32 v = MS_NOW, k = 10; char d[10]; do { d[--k] = (char)('0' + v % 10); v /= 10; } while (v && k); while (k < 10) l[i++] = d[k++]; }
+    l[i++] = ' ';
+    while (*ev) l[i++] = *ev++;
+    l[i++] = ' '; i += num(GUI_MODE, l + i);
+    l[i++] = ' '; i += (u32)snum(a, l + i);
+    l[i++] = ' '; i += (u32)snum(b, l + i);
+    l[i++] = '\r'; l[i] = 0;
+    if (fw_med_fopen(3, op) != 0) { op[2] = "w"; if (fw_med_fopen(3, op) != 0) return; }
+    fw_med_fputs(2, pu);
+    fw_med_fclose(1, cl);
+}
 static void cal_finish(void)
 {
     char b[40];
@@ -916,6 +942,7 @@ static void cal_finish(void)
     int d, mn, mx, now, sg;
     cal_run = 0;
     cal_refresh();
+    cal_log("finish", cal_nr, cal_np);
     if (!cal_nr) { cal_clear(); return; }
     mn = mx = cal_rv[0];
     for (k = 1; k < cal_nr; k++) { if (cal_rv[k] < mn) mn = cal_rv[k]; if (cal_rv[k] > mx) mx = cal_rv[k]; }
@@ -931,16 +958,22 @@ static void cal_finish(void)
     { const char *s = " (menu) "; while (*s) b[i++] = *s++; }
     b[i] = 0;
     cal_osd(b, "1");
+    cal_log("result", d, sg);
+    cal_beep(3);
     cal_done = 400;
 }
 static void cal_close_round(void)
 {
     cal_rv[cal_nr++] = (s16)median(cal_pm, cal_np);
+    cal_log("round", cal_nr, cal_rv[cal_nr - 1]);
     cal_np = 0;
-    if (cal_nr >= CAL_ROUNDS) cal_finish(); else cal_dirty = 1;
+    if (cal_nr >= CAL_ROUNDS) cal_finish(); else { cal_dirty = 1; cal_beep(2); }
 }
+static u32 cal_t_toggle;
 static void cal_toggle(void)
 {
+    if (MS_NOW - cal_t_toggle < 1500) return;      /* one dial turn may give several steps */
+    cal_t_toggle = MS_NOW;
     if (cal_run) {
         if (cal_np >= 2 && cal_nr < CAL_ROUNDS) cal_close_round();
         if (cal_run) cal_finish();
@@ -948,6 +981,7 @@ static void cal_toggle(void)
     }
     cal_run = 1; cal_hold = cal_np = cal_nr = cal_ns = 0; cal_lv = 0; cal_done = 0;
     cal_refresh();
+    cal_log("start", cal_applied(), 0);
     cal_dirty = 1;
 }
 /* called every ~10 ms from k1poll */
@@ -956,6 +990,7 @@ static void cal_step(void)
     u32 m = GUI_MODE;
     if (cal_done && !--cal_done) cal_clear();
     if (!cal_run) return;
+    { static u16 lm; if (m != lm) { lm = (u16)m; cal_log("mode", K_HALF, 0); } }
     if (m == 3) {
         if (cal_hold) { cal_hold = 0; cal_ns = 0; }
         if (!cal_lv) { cal_lv = 1; if (cal_np >= 2) cal_close_round(); else if (cal_np) { cal_np = 0; cal_dirty = 1; } }
@@ -966,7 +1001,12 @@ static void cal_step(void)
         if (cal_hold > CAL_SETTLE && cal_ns < 64 && a_defocus(&d)) cal_buf[cal_ns++] = (s16)d;
     } else if (cal_hold) {
         cal_hold = 0;
-        if (cal_ns >= 3 && cal_np < 8) { cal_last = (s16)median(cal_buf, cal_ns); cal_pm[cal_np++] = cal_last; cal_dirty = 1; }
+        cal_log("press", cal_ns, cal_ns ? median(cal_buf, cal_ns) : 0);
+        if (cal_ns >= 3 && cal_np < 8) {
+            cal_last = (s16)median(cal_buf, cal_ns); cal_pm[cal_np++] = cal_last; cal_dirty = 1;
+            cal_beep(1);
+            if (cal_nr == CAL_ROUNDS - 1 && cal_np >= 5) cal_close_round();   /* last round: no LV needed */
+        }
         cal_ns = 0;
     }
     if (cal_run && cal_dirty) { cal_dirty = 0; cal_status(); }
@@ -983,7 +1023,7 @@ static const char *const item_help[9] = {
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
     "Zoom in review and playback opens at the focus point: LV AF frame or the selected viewfinder AF point.",
     "How Live View focus peaking (camera menu: Contrast Detection AF > Focus Peaking) shows edges: blinking or steady.",
-    "Tripod, flat target at 50x focal length, wide open, centre AF point. Per round: Live View, half-press, lever to MF, leave LV, half-press 3-5x. 3 rounds, then enter the value in the camera menu.",
+    "Tripod, flat target at 50x focal length, wide open, centre AF point. Per round: Live View, half-press, lever to MF, leave LV, half-press 3-5x (beep each). 3 rounds; the last ends after 5 presses (3 beeps).",
     "Median defocus of the phase-detect AF after Live View focus (about 8 units = one step), the spread between rounds and the rounds used. A spread over 8 means: repeat.",
     "Enter this under Custom menu > AF Fine Adjustment > Apply One. The camera is not changed by this menu; it already allows for the correction in use.",
     "The correction the AF is using now (Fine Adjustment mode in brackets). Lens-specific: Apply One is stored per lens." };
