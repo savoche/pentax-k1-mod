@@ -838,7 +838,7 @@ static void gfx_hide(void) { if (fb_old && OSD1_SA == (u32)fb) OSD1_SA = fb_old;
 
 /* ---- AF fine adjustment: measure and suggest (reads memory only, writes nothing) ----
  * The AF processor's defocus for the selected point is an s16 at (*0x401803B0) + 0xB4 (A's memory):
- * negative near focus, ~8 units per Fine Adjustment step. With the lens focused by Live View contrast AF
+ * negative near focus, ~2 units per Fine Adjustment step (body: Apply All/One 0, +5, -5 at a fixed lens position). With the lens focused by Live View contrast AF
  * and then locked in MF, the viewfinder reading shows how far phase detect is from it. */
 typedef short s16;
 typedef signed char s8;
@@ -957,7 +957,7 @@ static void cal_finish(void)
     for (k = 1; k < cal_nr; k++) { if (cal_rv[k] < mn) mn = cal_rv[k]; if (cal_rv[k] > mx) mx = cal_rv[k]; }
     d = median(cal_rv, cal_nr);
     now = cal_applied();
-    sg = now - (d >= 0 ? (d + 4) >> 3 : -((4 - d) >> 3));
+    sg = now - (d >= 0 ? (d + 1) >> 1 : -((1 - d) >> 1));   /* 2 units = 1 step */
     if (sg > 10) sg = 10;
     if (sg < -10) sg = -10;
     cal_d = (s16)d; cal_spread = (s8)(mx - mn > 127 ? 127 : mx - mn); cal_sug = (s8)sg; cal_now_ = (s8)now;
@@ -1101,9 +1101,9 @@ static const char *const item_help[10] = {
     "Writes the suggested value as AF Fine Adjustment Apply One for the mounted lens and sets the mode to Apply One, as the Custom menu does. OK twice." };
 static u8 tab, row;
 static u32 nrows(void) { u32 n = 0; while (n < 5 && tab_items[tab][n] != IT_NONE && (tab_items[tab][n] != IT_WR || cal_have)) n++; return n; }
-static u32 steps10(int u, char *o, int sign)   /* units (8 per step) -> "+0.1" ("0.1" without sign) */
+static u32 steps10(int u, char *o, int sign)   /* units (2 per step) -> "+0.5" ("0.1" without sign) */
 {
-    u32 i = 0, a = (u32)(u < 0 ? -u : u), t = (a * 10 + 4) >> 3;
+    u32 i = 0, a = (u32)(u < 0 ? -u : u), t = a * 5;
     if (sign) o[i++] = u < 0 ? '-' : '+';
     i += num(t / 10, o + i); o[i++] = '.'; o[i++] = (char)('0' + t % 10);
     return i;
@@ -1127,7 +1127,7 @@ static void item_value(u32 id, char *t)
             t[i++] = 'R'; i += num(cal_nr + 1, t + i); t[i++] = '/'; i += num(CAL_ROUNDS, t + i);
             t[i++] = ' '; t[i++] = 'P'; i += num(cal_np, t + i);
         } else if (cal_have) {
-            const char *v = " step (spread ";       /* in steps: 8 units = 1 step, shown to 0.1 */
+            const char *v = " step (spread ";       /* in steps: 2 units = 1 step, shown to 0.1 */
             i += steps10(cal_d, t, 1); while (*v) t[i++] = *v++;
             i += steps10(cal_spread, t + i, 0); t[i++] = ')';
         } else { t[i++] = '-'; }
