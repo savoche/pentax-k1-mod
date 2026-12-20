@@ -6,4 +6,5 @@ __pycache__/
 *.pyc
 .venv/
 !card/K1/MENU.BIN
+!card/K1/MENU2.BIN
 !card/K1/FONT.BIN

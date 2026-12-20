@@ -40,16 +40,20 @@ for l in run('llvm-readelf', '-r', 'menu.elf').split('\n'):
 for o in rels:
     v = struct.unpack_from('<I', img, o)[0]; assert v < sym['__bss_end'], (hex(o), hex(v))
 cmds = b''.join(struct.pack('<16sI', n.encode(), sym[n]) for n in CMDS) + b'\0' * 20 * (8 - len(CMDS))
-hdr = struct.pack('<6I', 0x4E4D314B, len(img), bss, len(rels), len(img), len(CMDS)) + cmds
 ldr = open(os.path.join(OUT, 'loader.bin'), 'rb').read(); ldr += b'\0' * (-len(ldr) % 4)
 assert sym.get('k1_hdr') is None
 lsym = {l.split()[2]: int(l.split()[0], 16) for l in run('llvm-nm', 'loader.elf').split('\n') if len(l.split()) == 3}
 assert lsym['k1_hdr'] - 0x48F00000 == len(ldr), (hex(lsym['k1_hdr']), len(ldr))
-out = ldr + hdr + img + b''.join(struct.pack('<I', o) for o in rels)
-assert len(out) + 0x30 <= 0x6000, len(out)
-dst = os.path.join(ROOT, 'card', 'K1', 'MENU.BIN')
-open(dst, 'wb').write(out)
-print('MENU.BIN', VER, len(out), 'bytes; module', len(img), 'bss', bss, 'relocs', len(rels), hashlib.sha256(out).hexdigest())
+payload = img + b''.join(struct.pack('<I', o) for o in rels)
+LIMIT = 0x6000 - 0x30                       # SYS_rcftb / readfile read at most size - 0x30 bytes
+n1 = min(len(payload), LIMIT - len(ldr) - 6 * 4 - len(cmds) - 4, int(os.environ.get('K1_N1', '0x4000'), 0))   # split at 0x4000 so both files are always used
+hdr = struct.pack('<6I', 0x4E4D314B, len(img), bss, len(rels), len(img), len(CMDS)) + cmds + struct.pack('<I', n1)
+out, out2 = ldr + hdr + payload[:n1], payload[n1:]
+assert len(out) <= LIMIT and len(out2) <= LIMIT, (len(out), len(out2))
+open(os.path.join(ROOT, 'card', 'K1', 'MENU.BIN'), 'wb').write(out)
+open(os.path.join(ROOT, 'card', 'K1', 'MENU2.BIN'), 'wb').write(out2)
+print('MENU.BIN', VER, len(out), '+ MENU2.BIN', len(out2), 'bytes; module', len(img), 'bss', bss, 'relocs', len(rels),
+      hashlib.sha256(out + out2).hexdigest())
 
 if not os.environ.get('K1_CFLAGS'):
     import subprocess, sys

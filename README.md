@@ -23,7 +23,7 @@ Sister project of [pentax-k3-mod](https://github.com/savoche/pentax-k3-mod) and
 The menu opens when you **hold Lock for 1.5 s** (Lock has no function of its own unless the rear dial
 is turned while it is held). It is a full-screen panel: the front dial switches tabs (lens, shooting,
 info), up/down choose an item, the rear dial or left/right change its value, and a help text explains
-the selected item. OK, MENU, INFO or Lock close it. The title shows the version (`K-1 MOD 0.6.1`).
+the selected item. OK, MENU, INFO or Lock close it. The title shows the version (`K-1 MOD 0.6.2`).
 If the rear screen is dark (switched off with INFO or timed out), the menu switches it on and back off
 when it closes. Over Live View the menu may flicker now and then. It needs `K1\FONT.BIN` on the card; without it a plain text menu is used.
 
@@ -69,7 +69,7 @@ By hand:
    Open the card door, switch on: the camera switches itself off after about 2 s (flag saved).
    Switch off, close the door, delete the two files.
    Undo: the same with `setup/script-mode-off/00077970.562`.
-2. **Copy the `card` folder's contents** (`script\startup.ttl`, `K1\MENU.BIN`, `K1\FONT.BIN`,
+2. **Copy the `card` folder's contents** (`script\startup.ttl`, `K1\MENU.BIN`, `K1\MENU2.BIN`, `K1\FONT.BIN`,
    `K1\CMD.TXT`, `K1\LENSES.TXT`) to the root of the card in slot 1, and edit `K1\LENSES.TXT`.
 3. Switch on. After a few seconds the camera shows `MENU_LOADED` and `LENSES n`. The menu works
    from then on; the other features become active about 10-15 s after switch-on, once the camera
@@ -83,7 +83,7 @@ reader, or a card without the script folder.
 
 ## Build
 
-`K1\MENU.BIN` is built from `src/` with `python3 build.py` (needs clang, ld.lld and the LLVM
+`K1\MENU.BIN` and `K1\MENU2.BIN` are built from `src/` with `python3 build.py` (needs clang, ld.lld and the LLVM
 binutils). It holds only this project's code; the addresses it uses are those of firmware 2.51.
 
 How it works and the firmware addresses: [docs/details.md](docs/details.md).
