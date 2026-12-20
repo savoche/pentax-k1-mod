@@ -687,9 +687,10 @@ static u32 zoom_steps(const struct lens *l, u16 *out)
 }
 
 static void cal_toggle(void);
+static void cal_wr_press(void);
 static void change(int d)
 {
-    if (sel >= 5) { if (sel == 5) cal_toggle(); return; }
+    if (sel >= 5) { if (sel == 5) cal_toggle(); else if (sel == 9) cal_wr_press(); return; }
     mark_dirty(polls);
     if (sel == 0) {
         int n = cur_lens + d;
@@ -866,6 +867,9 @@ static s16 cal_buf[64], cal_pm[8], cal_rv[CAL_ROUNDS], cal_last;
 static s8 cal_sug, cal_spread, cal_now_;
 static s16 cal_d;
 static u8 cal_rn;                /* rounds behind the result */
+static u8 afw_st;                /* write row: 0 idle, 1 asked to confirm, 2 written, 3 refused */
+static u32 afw_t;                /* time of the first press */
+static const char *afw_err;
 
 static int median(s16 *a, u32 n)
 {
@@ -957,7 +961,7 @@ static void cal_finish(void)
     if (sg > 10) sg = 10;
     if (sg < -10) sg = -10;
     cal_d = (s16)d; cal_spread = (s8)(mx - mn > 127 ? 127 : mx - mn); cal_sug = (s8)sg; cal_now_ = (s8)now;
-    cal_rn = cal_nr; cal_have = 1;
+    cal_rn = cal_nr; cal_have = 1; afw_st = 0;
     { const char *s = " AF CAL DONE: set "; while (*s) b[i++] = *s++; }
     i += (u32)snum(sg, b + i);
     { const char *s = " (menu) "; while (*s) b[i++] = *s++; }
@@ -1017,12 +1021,74 @@ static void cal_step(void)
     if (cal_run && cal_dirty) { cal_dirty = 0; cal_status(); }
 }
 
+/* ---- writing the suggested value as the camera's own AF Fine Adjustment "Apply One" ----
+ * Done as the camera's AF Fine Adjustment screen does it (0x407DDBA0 on entry, 0x407DE924 on OK):
+ * sync the settings object from the common copy if they differ (0x4063B95C / 0x4063B8C4), read the
+ * mounted lens (lens info object: 0x40642FE8 ctor, 0x40620FF4(helper, info), 0x40643284 dtor) into
+ * the object's lens key (0x4063D6E4: S+0x46B4 = series, S+0x46B6 = id), then 0x4063D784(S, 1, value)
+ * looks the lens up in the per-lens table (S+0x618 count, 10-byte entries), updates or appends it
+ * (when full the camera would replace the least recently used: we refuse instead) and writes the
+ * common copy [S+0xC] too. 0x4063D904 = the lens can have a value (series not 0/1/2).
+ * Mode 0x18B = 2 (Apply One) with 0x4063C0A0 as the menu items do. 0x4062687C(helper) then syncs the
+ * helper's settings object and rebuilds shared variable 0x1C for the AF processor (0x405E008C:
+ * 0x405DE59C fills +0x40 on / +0x41 value via 0x4063DAE0, 0x405D9118 sends it), as several camera
+ * paths do after a settings change; no camera-menu round-trip needed. It is called with the camera
+ * tasks running again: with them paused (our menu) it never returned. */
+#define fw_set_diff   ((u32 (*)(u32))0x4063B95C)
+#define fw_set_sync   ((void (*)(u32))0x4063B8C4)
+#define fw_li_ctor    ((void (*)(void *))0x40642FE8)
+#define fw_li_dtor    ((void (*)(void *))0x40643284)
+#define fw_li_get     ((void (*)(void *, void *))0x40620FF4)
+#define fw_afa_key    ((void (*)(u32, void *))0x4063D6E4)
+#define fw_afa_ok     ((u32 (*)(u32))0x4063D904)
+#define fw_afa_known  ((u32 (*)(u32))0x4063D92C)
+#define fw_afa_value  ((int (*)(u32))0x4063D9F4)
+#define fw_afa_count  ((u32 (*)(u32))0x4063DCC8)
+#define fw_afa_store  ((void (*)(u32, u32, int))0x4063D784)
+#define fw_afa_eff    ((void (*)(u32, u32))0x4063DA5C)
+#define fw_af_apply   ((void (*)(void *))0x4062687C)
+static const char *cal_write(void)
+{
+    u32 s1 = *(volatile u32 *)0x4126F8C8u, info[0x24], ser, id;
+    int old;
+    if (s1 < 0x41200000u || s1 >= 0x48000000u || (s1 & 3)) return "camera not ready";
+    if (fw_set_diff(s1)) fw_set_sync(s1);
+    fw_li_ctor(info);
+    fw_li_get(HELPER, info);
+    fw_afa_key(s1, info);
+    fw_li_dtor(info);
+    ser = *(volatile u8 *)(s1 + 0x46B4); id = *(volatile u16 *)(s1 + 0x46B6);
+    cal_log("lens", (int)ser, (int)id);
+    if (!fw_afa_ok(s1)) return "no AF lens";
+    old = fw_afa_known(s1) ? fw_afa_value(s1) : 99;
+    if (old == 99 && fw_afa_count(s1) >= 20) return "camera list full (20)";
+    fw_afa_store(s1, 1, cal_sug);
+    fw_set_put((void *)s1, 0x18B, 2, sr_slot());
+    fw_afa_eff(s1, (u32)(int)cal_sug);
+    resume_camera();                  /* the rebuild waits on camera tasks (hung with them paused) */
+    fw_af_apply(HELPER);
+    pause_camera();
+    cal_refresh();
+    cal_log("write", cal_sug, old);
+    cal_log("applied", cal_applied(), cal_mode);
+    return 0;
+}
+static void cal_wr_press(void)       /* first press asks, a second one within 5 s writes */
+{
+    u32 t = MS_NOW - afw_t;
+    if (afw_st == 1 && t < 400) return;           /* one dial turn may give several steps */
+    if (afw_st != 1 || t > 5000) { afw_st = 1; afw_t = MS_NOW; return; }
+    afw_err = cal_write();
+    afw_st = afw_err ? 3 : 2;
+    if (afw_err) cal_log("refused", cal_sug, 0);
+}
+
 /* menu model: tabs of items; an item is an id handled by change() / item_value() */
-enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SUG, IT_CUR, IT_NONE };
+enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SUG, IT_CUR, IT_WR, IT_NONE };
 static const char *const tab_name[4] = { "lens", "shooting", "af adjust", "info" };
-static const u8 tab_items[4][5] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_NONE }, { IT_CAL, IT_RES, IT_SUG, IT_CUR, IT_NONE }, { IT_NONE } };
-static const char *const item_name[9] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "suggested", "applied now" };
-static const char *const item_help[9] = {
+static const u8 tab_items[4][6] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_NONE }, { IT_CAL, IT_RES, IT_SUG, IT_CUR, IT_WR, IT_NONE }, { IT_NONE } };
+static const char *const item_name[10] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "suggested", "applied now", "write" };
+static const char *const item_help[10] = {
     "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
     "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
@@ -1030,10 +1096,11 @@ static const char *const item_help[9] = {
     "How Live View focus peaking (camera menu: Contrast Detection AF > Focus Peaking) shows edges: blinking or steady.",
     "OK starts and closes the menu. Tripod, flat target at 50x focal length, wide open, centre point. Per round: LV, focus, lever MF, leave LV, half-press 3-5x. 3 rounds; the last ends after 5 presses.",
     "How far the viewfinder AF is from the Live View focus, in Fine Adjustment steps, with the spread between rounds. Under 0.5 step: nothing to change. A spread over 1 step: repeat.",
-    "The value to use: the correction in use now plus the measured error, rounded. Enter it under Custom menu > AF Fine Adjustment > Apply One.",
-    "The correction the AF is using now (Fine Adjustment mode in brackets). Lens-specific: Apply One is stored per lens." };
+    "The value to use: the correction in use now plus the measured error, rounded. Write it with the row below, or enter it under Custom menu > AF Fine Adjustment > Apply One.",
+    "The correction the AF is using now (Fine Adjustment mode in brackets). Lens-specific: Apply One is stored per lens.",
+    "Writes the suggested value as AF Fine Adjustment Apply One for the mounted lens and sets the mode to Apply One, as the Custom menu does. OK twice." };
 static u8 tab, row;
-static u32 nrows(void) { u32 n = 0; while (n < 4 && tab_items[tab][n] != IT_NONE) n++; return n; }
+static u32 nrows(void) { u32 n = 0; while (n < 5 && tab_items[tab][n] != IT_NONE && (tab_items[tab][n] != IT_WR || cal_have)) n++; return n; }
 static u32 steps10(int u, char *o, int sign)   /* units (8 per step) -> "+0.1" ("0.1" without sign) */
 {
     u32 i = 0, a = (u32)(u < 0 ? -u : u), t = (a * 10 + 4) >> 3;
@@ -1075,6 +1142,10 @@ static void item_value(u32 id, char *t)
     case IT_CUR:
         { const char *v = cal_mode == 1 ? " (apply all)" : cal_mode == 2 ? " (apply one)" : " (off)";
           i += (u32)snum(cal_applied(), t); while (*v) t[i++] = *v++; } break;
+    case IT_WR:
+        { const char *v = afw_st == 1 ? "press OK again to write" : afw_st == 3 ? afw_err : afw_st == 2 ? "written " : "";
+          while (*v) t[i++] = *v++;
+          if (afw_st == 0 || afw_st == 2) i += (u32)snum(cal_sug, t + i); } break;
     case IT_PK: { const char *v = pk_steady ? "steady" : "blink"; while (v[i]) { t[i] = v[i]; i++; } } break;
     }
     t[i] = 0;
@@ -1141,6 +1212,9 @@ static void run_menu(void)
     if (woke) { fw_sc_on(sc); fw_dly_tsk(200); }
     gfx_load();
     msg = 0;
+#ifdef EMU_HOTKEY_INFO          /* emulator test build: no real defocus, fake a result to write */
+    if (!cal_have) { cal_have = 1; cal_d = 28; cal_sug = -4; cal_now_ = (s8)cal_applied(); cal_spread = 4; }
+#endif
     if (gfx_ok) { tab = 0; row = 0; gfx_draw(); }
     else { clear_lines(); sel = 0; draw(); }
     for (;;) {

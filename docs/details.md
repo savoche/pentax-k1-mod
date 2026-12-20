@@ -118,3 +118,16 @@ key's sha256. Neither the firmware nor the key is in the page.
   (≥ 2 presses, closed on entering Live View), and over 3 rounds; suggested = current − round(d / 8).
 - Beep: 0x404EA2C4(obj, 1) with obj = 0x4049E91C(0x4049E758()) (the play call of the shell's
   AUD_beep; AUD_stbeep only stops a sound).
+- Writing the value (menu row "write", OK twice): done as the camera's AF Fine Adjustment screen does it.
+  Sync the settings object S1 from the common copy if they differ (0x4063B95C / 0x4063B8C4); read the
+  mounted lens into S1's lens key with a lens info object (0x40642FE8 ctor, 0x40620FF4(0x4124FBAC, info),
+  0x4063D6E4(S1, info): S1+0x46B4 = series, S1+0x46B6 = id; 0x40643284 dtor); 0x4063D904(S1) = lens can
+  have a value (series not 0/1/2, else "no AF lens"). 0x4063D784(S1, 1, value) (the screen's OK handler
+  0x407DE924) updates or appends the entry in S1 and the common copy [S1+0xC] (when 20 are stored the
+  camera replaces the least recently used: we refuse instead). Mode 0x18B = 2 with 0x4063C0A0; S1+0x612 with
+  0x4063DA5C. 0x4062687C(0x4124FBAC) then syncs the helper's settings object and rebuilds and sends shared
+  var 0x1C (0x405E008C: 0x405DE59C fills +0x40/+0x41 via 0x4063DAE0; 0x405D9118 sends), so the AF uses it
+  at once. It must run with the camera tasks resumed (called with our menu's tasks paused it never returned).
+  Emulator (F 50/1.4, series 3 id 0x20): table `01 00 | 03 00 20 00 01 00 FC FF 00 00`, mode 2, shared
+  bytes 01/FC at once, the camera's menu shows Apply One -4, kept over power-off. AFCAL.TXT: `lens series id`,
+  `write value old` (old +99 = new entry), `applied value mode`.
