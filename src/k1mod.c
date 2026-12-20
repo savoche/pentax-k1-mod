@@ -1544,7 +1544,8 @@ int k1poll(int argc, char **argv)
         /* Install the patches only once the camera has finished starting (at least ~8 s after the
          * module was loaded, any screen but the start-up one), ONE patch per poll (~0.1 s apart). */
         const char *e;
-        fw_dly_tsk(100);
+        u32 i;
+        for (i = 0; i < 10; i++) { if (polls >= 20) cal_step(); fw_dly_tsk(10); }   /* calibration needs no patches */
         if (polls >= 20 && GUI_MODE != 281 && GUI_MODE != 0 && !PWR_OFF && K_HOT) goto hot;   /* menu before the patches */
         if (polls < INSTALL_POLLS || !nlens || GUI_MODE == 281 || GUI_MODE == 0) return 0;
         e = install_step(inst_step);
