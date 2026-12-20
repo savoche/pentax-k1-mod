@@ -1023,12 +1023,19 @@ static const char *const item_help[9] = {
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
     "Zoom in review and playback opens at the focus point: LV AF frame or the selected viewfinder AF point.",
     "How Live View focus peaking (camera menu: Contrast Detection AF > Focus Peaking) shows edges: blinking or steady.",
-    "Tripod, flat target at 50x focal length, wide open, centre AF point. Per round: Live View, half-press, lever to MF, leave LV, half-press 3-5x (beep each). 3 rounds; the last ends after 5 presses (3 beeps).",
-    "Median defocus of the phase-detect AF after Live View focus (about 8 units = one step), the spread between rounds and the rounds used. A spread over 8 means: repeat.",
-    "Enter this under Custom menu > AF Fine Adjustment > Apply One. The camera is not changed by this menu; it already allows for the correction in use.",
+    "OK starts and closes the menu. Tripod, flat target at 50x focal length, wide open, centre point. Per round: LV, focus, lever MF, leave LV, half-press 3-5x. 3 rounds; the last ends after 5 presses.",
+    "How far the viewfinder AF is from the Live View focus, in Fine Adjustment steps, with the spread between rounds. Under 0.5 step: nothing to change. A spread over 1 step: repeat.",
+    "The value to use: the correction in use now plus the measured error, rounded. Enter it under Custom menu > AF Fine Adjustment > Apply One.",
     "The correction the AF is using now (Fine Adjustment mode in brackets). Lens-specific: Apply One is stored per lens." };
 static u8 tab, row;
 static u32 nrows(void) { u32 n = 0; while (n < 4 && tab_items[tab][n] != IT_NONE) n++; return n; }
+static u32 steps10(int u, char *o)   /* units (8 per step) -> "+0.1" */
+{
+    u32 i = 0, a = (u32)(u < 0 ? -u : u), t = (a * 10 + 4) >> 3;
+    o[i++] = u < 0 ? '-' : '+';
+    i += num(t / 10, o + i); o[i++] = '.'; o[i++] = (char)('0' + t % 10);
+    return i;
+}
 static void item_value(u32 id, char *t)
 {
     const struct lens *l = cur_lens >= 0 ? &lenses[cur_lens] : 0;
@@ -1048,17 +1055,17 @@ static void item_value(u32 id, char *t)
             t[i++] = 'R'; i += num(cal_nr + 1, t + i); t[i++] = '/'; i += num(CAL_ROUNDS, t + i);
             t[i++] = ' '; t[i++] = 'P'; i += num(cal_np, t + i);
         } else if (cal_have) {
-            const char *v = " (spread ";
-            i += (u32)snum(cal_d, t); while (*v) t[i++] = *v++;
-            i += num((u32)cal_spread, t + i); v = ", rounds "; while (*v) t[i++] = *v++;
-            i += num(cal_rn, t + i); t[i++] = ')';
+            const char *v = " step (spread ";       /* in steps: 8 units = 1 step, shown to 0.1 */
+            i += steps10(cal_d, t); while (*v) t[i++] = *v++;
+            i += steps10(cal_spread, t + i); v = ", "; while (*v) t[i++] = *v++;
+            i += num(cal_rn, t + i); v = " rounds)"; while (*v) t[i++] = *v++;
         } else { t[i++] = '-'; }
         break;
     case IT_SUG:
         if (cal_have) {
-            const char *v = " (now ";
+            const char *v = cal_sug == cal_now_ ? " (keep, no change)" : " (now ";
             i += (u32)snum(cal_sug, t); while (*v) t[i++] = *v++;
-            i += (u32)snum(cal_now_, t + i); t[i++] = ')';
+            if (cal_sug != cal_now_) { i += (u32)snum(cal_now_, t + i); t[i++] = ')'; }
         } else { t[i++] = '-'; }
         break;
     case IT_CUR:
@@ -1136,7 +1143,7 @@ static void run_menu(void)
         int fd, rd;
         fw_dly_tsk(10);
         if (PWR_OFF || ++idle > 6000) break;           /* switched off, or 60 s untouched */
-        k = (u8)(K_UP | K_DOWN << 1 | K_LEFT << 2 | K_RIGHT << 3 | (K_INFO || K_MENU || K_LOCK || K_OK) << 4);
+        k = (u8)(K_UP | K_DOWN << 1 | K_LEFT << 2 | K_RIGHT << 3 | (K_INFO || K_MENU || K_LOCK || K_HALF) << 4 | K_OK << 5);   /* OK = apply, half-press = exit (as stock) */
         e = k & ~prev;
         if (k & 0x0C & prev) { if (++rep > 40) { e |= k & 0x0C; rep = 32; } } else rep = 0;
         prev = k;
@@ -1146,6 +1153,7 @@ static void run_menu(void)
         if (k || d) idle = 0;
         if (!(idle & 127) && !fw_sc_ison(sc)) { fw_sc_on(sc); woke = 1; }   /* went dark while open */
         if (e & 0x10) break;
+        if ((e & 0x20) && !rd) { e |= 0x08; }      /* OK acts like right / one rear-dial step */
         if (gfx_ok) {                      /* front dial: tab, up/down: item, rear dial or left/right: value */
             u32 n = nrows();
             if (fd) { tab = (u8)((tab + 4 + (fd > 0 ? 1 : 3)) % 4); row = 0; gfx_draw(); }
@@ -1154,7 +1162,7 @@ static void run_menu(void)
             else if (((e & 0x0C) || rd) && n) {
                 if (!rd) rd = (e & 0x08) ? 1 : -1;
                 sel = tab_items[tab][row];
-                change(rd);
+                { u8 was = cal_run; change(rd); if (!was && cal_run) break; }   /* calibration started: close the menu */
                 gfx_draw();
             } else if (OSD1_SA != (u32)fb) gfx_show();   /* something put the camera's screen back */
             continue;
@@ -1170,7 +1178,7 @@ static void run_menu(void)
     }
     if (state_dirty) save_state();
     if (hooks_on && cur_lens >= 0) { const char *e = exif_hook_install(); if (!e) e = lensmodel_install(); if (e) { msg = e; if (gfx_ok) gfx_draw(); else draw(); fw_dly_tsk(2000); } }
-    while (!PWR_OFF && (K_UP || K_DOWN || K_LEFT || K_RIGHT || K_INFO || K_MENU || K_LOCK || K_OK)) fw_dly_tsk(10);
+    while (!PWR_OFF && (K_UP || K_DOWN || K_LEFT || K_RIGHT || K_INFO || K_MENU || K_LOCK || K_OK || K_HALF)) fw_dly_tsk(10);
     if (gfx_ok) gfx_hide(); else clear_lines();
     if (woke) fw_sc_off(sc, 0, 1);          /* back to dark, as before */
     resume_camera();
