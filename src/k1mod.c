@@ -1179,7 +1179,7 @@ static void gfx_draw(void)
         text(1, 44, y, "lens profiles loaded:", C_DIM, 400); text(1, 44 + 22 * fnt[1].cw, y, t, C_TEXT, SCR_W - 40); y += 28;
         text(1, 44, y, hooks_on ? "camera patches: installed" : "camera patches: waiting for start-up", C_DIM, SCR_W - 40); y += 28;
         text(1, 44, y, "front dial: tab   up/down: item", C_DIM, SCR_W - 40); y += 28;
-        text(1, 44, y, "rear dial / left/right: value   OK: close", C_DIM, SCR_W - 40);
+        text(1, 44, y, "rear dial / left/right / OK: value", C_DIM, SCR_W - 40);
     }
     for (i = 0; i < n; i++) {
         u32 id = tab_items[tab][i];
@@ -1195,7 +1195,7 @@ static void gfx_draw(void)
     rect(24, 364, SCR_W - 48, 1, C_DIM);
     if (msg) text(1, 24, 374, msg, C_ACC, SCR_W - 24);
     else if (n) text_wrap(24, 374, SCR_W - 48, item_help[tab_items[tab][row]], C_TEXT, 4);
-    else text_wrap(24, 374, SCR_W - 48, "Hold Lock 1.5 s to open this menu. OK, MENU, INFO or Lock close it.", C_TEXT, 4);
+    else text_wrap(24, 374, SCR_W - 48, "Hold Lock 1.5 s to open this menu. A half-press, MENU, INFO or Lock close it.", C_TEXT, 4);
     gfx_show();
 }
 
