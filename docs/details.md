@@ -131,3 +131,10 @@ key's sha256. Neither the firmware nor the key is in the page.
   Emulator (F 50/1.4, series 3 id 0x20): table `01 00 | 03 00 20 00 01 00 FC FF 00 00`, mode 2, shared
   bytes 01/FC at once, the camera's menu shows Apply One -4, kept over power-off. AFCAL.TXT: `lens series id`,
   `write value old` (old +99 = new entry), `applied value mode`.
+- Beyond ±10 (suggest/write up to ±20, `CAL_MAX`): nothing clamps it. 0x4063D784 and the table/settings stores (0x406526A8,
+  0x40652470, 0x40652428, 0x4063C0A0 -> 0x406526F0) are raw stores; the per-lens value is s16, the shared byte s8 (builder sxtb 0x405DF208),
+  A's term x = v*10/4 without a limit. Emulator: +15, +20, -30 written; table, S1+0x612 and shared byte 0x41602081 as written; a clean
+  power-off and cold boot kept the value and the whole settings block (S1+0x14..+0x1014, common copy too) was otherwise unchanged.
+  Camera menu (C4 item 25, draw 0x407DD4EC): shows the number (+15, +20, -30); slider marker x = 0x72 + (v+10)*24 (only clamped
+  below -10, drawn off the scale/clipped above +10, no table index); the arrows and keys work only while -10 < v < 10 in that direction,
+  so an out-of-range value can only be stepped toward 0 by 1 (+15 right: stays, left: +14); MENU cancels, OK keeps it. No crash.

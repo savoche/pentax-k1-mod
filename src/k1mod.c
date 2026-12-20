@@ -865,7 +865,8 @@ static u8 cal_run, cal_hold, cal_np, cal_nr, cal_ns, cal_lv, cal_dirty, cal_have
 static u16 cal_done;             /* steps left to show "done" */
 static s16 cal_buf[64], cal_pm[8], cal_rv[CAL_ROUNDS], cal_last;
 static s8 cal_sug, cal_spread, cal_now_;
-static u8 cal_lim;               /* suggestion clamped to the camera's -10..+10 */
+#define CAL_MAX 20              /* the camera menu edits -10..+10; stored and used up to s8 (see details.md) */
+static u8 cal_lim;               /* suggestion clamped to -CAL_MAX..+CAL_MAX */
 static s16 cal_d;
 static u8 cal_rn;                /* rounds behind the result */
 static u8 afw_st;                /* write row: 0 idle, 1 asked to confirm, 2 written, 3 refused */
@@ -959,9 +960,9 @@ static void cal_finish(void)
     d = median(cal_rv, cal_nr);
     now = cal_applied();
     sg = now - (d >= 0 ? (d + 1) >> 1 : -((1 - d) >> 1));   /* 2 units = 1 step */
-    cal_lim = sg > 10 || sg < -10;
-    if (sg > 10) sg = 10;
-    if (sg < -10) sg = -10;
+    cal_lim = sg > CAL_MAX || sg < -CAL_MAX;
+    if (sg > CAL_MAX) sg = CAL_MAX;
+    if (sg < -CAL_MAX) sg = -CAL_MAX;
     cal_d = (s16)d; cal_spread = (s8)(mx - mn > 127 ? 127 : mx - mn); cal_sug = (s8)sg; cal_now_ = (s8)now;
     cal_rn = cal_nr; cal_have = 1; afw_st = 0;
     { const char *s = " AF CAL DONE: set "; while (*s) b[i++] = *s++; }
@@ -1098,9 +1099,9 @@ static const char *const item_help[10] = {
     "How Live View focus peaking (camera menu: Contrast Detection AF > Focus Peaking) shows edges: blinking or steady.",
     "OK starts and closes the menu. Tripod, flat target at 50x focal length, wide open, centre point. Per round: LV, focus, lever MF, leave LV, half-press 3x. 3 rounds; the last ends after 3 presses.",
     "How far the viewfinder AF is from the Live View focus, in Fine Adjustment steps, with the spread between rounds. Under 0.5 step: nothing to change. A spread over 1 step: repeat.",
-    "The value to use: the correction in use now plus the measured error, rounded. Write it with the row below, or enter it under Custom menu > AF Fine Adjustment > Apply One.",
+    "The value to use: the correction in use now plus the measured error, rounded. Write it with the row below, or enter it under Custom menu > AF Fine Adjustment > Apply One. Up to +-20: the camera menu only goes to +-10.",
     "The correction the AF is using now (Fine Adjustment mode in brackets). Lens-specific: Apply One is stored per lens.",
-    "Writes the suggested value as AF Fine Adjustment Apply One for the mounted lens and sets the mode to Apply One, as the Custom menu does. OK twice." };
+    "Writes the suggested value as AF Fine Adjustment Apply One for the mounted lens and sets the mode to Apply One, as the Custom menu does. OK twice. Over +-10 works; the camera menu shows it, its keys only step toward 0." };
 static u8 tab, row;
 static u32 nrows(void) { u32 n = 0; while (n < 5 && tab_items[tab][n] != IT_NONE && (tab_items[tab][n] != IT_WR || cal_have)) n++; return n; }
 static u32 steps10(int u, char *o, int sign)   /* units (2 per step) -> "+0.5" ("0.1" without sign) */
@@ -1136,9 +1137,11 @@ static void item_value(u32 id, char *t)
         break;
     case IT_SUG:
         if (cal_have) {
-            const char *v = cal_lim ? " (limit; needs more)" : cal_sug == cal_now_ ? " (keep, no change)" : " (now ";
+            int big = cal_sug > 10 || cal_sug < -10;
+            const char *v = cal_lim ? " (limit; needs more)" : cal_sug == cal_now_ ? " (keep, no change)" :
+                            big ? " (beyond menu range)" : " (now ";
             i += (u32)snum(cal_sug, t); while (*v) t[i++] = *v++;
-            if (!cal_lim && cal_sug != cal_now_) { i += (u32)snum(cal_now_, t + i); t[i++] = ')'; }
+            if (!cal_lim && !big && cal_sug != cal_now_) { i += (u32)snum(cal_now_, t + i); t[i++] = ')'; }
         } else { t[i++] = '-'; }
         break;
     case IT_CUR:
