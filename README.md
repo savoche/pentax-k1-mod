@@ -25,7 +25,7 @@ The menu opens when you **hold Lock for 1.5 s** (Lock has no function of its own
 is turned while it is held). It is a full-screen panel: the front dial switches tabs (lens, shooting,
 af adjust, config), up/down choose an item, the rear dial, left/right or OK change its value, and a help
 text explains the selected item. The *config* tab shows the version, the number of lens profiles and whether the camera patches are installed (later: settings backup). The menu opens where it was left when the camera's *Save Menu Location* (Custom menu 4, item 23) is on, otherwise on the first tab. A half-press, MENU, INFO or Lock close it. The title shows the version
-(`K-1 MOD 0.8.1`).
+(`K-1 MOD 0.8.2`).
 If the rear screen is dark (switched off with INFO or timed out), the menu switches it on and back off
 when it closes. Over Live View the menu may flicker now and then. It needs `K1\FONT.BIN` on the card; without it a plain text menu is used.
 
