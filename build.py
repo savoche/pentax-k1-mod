@@ -46,7 +46,7 @@ lsym = {l.split()[2]: int(l.split()[0], 16) for l in run('llvm-nm', 'loader.elf'
 assert lsym['k1_hdr'] - 0x48F00000 == len(ldr), (hex(lsym['k1_hdr']), len(ldr))
 payload = img + b''.join(struct.pack('<I', o) for o in rels)
 LIMIT = 0x6000 - 0x30                       # SYS_rcftb / readfile read at most size - 0x30 bytes
-n1 = min(len(payload), LIMIT - len(ldr) - 6 * 4 - len(cmds) - 4, int(os.environ.get('K1_N1', '0x4000'), 0))   # split at 0x4000 so both files are always used
+n1 = min(len(payload), LIMIT - len(ldr) - 6 * 4 - len(cmds) - 4, int(os.environ.get('K1_N1', '0x5800'), 0))   # split at 0x5800 so both files are always used
 hdr = struct.pack('<6I', 0x4E4D314B, len(img), bss, len(rels), len(img), len(CMDS)) + cmds + struct.pack('<I', n1)
 out, out2 = ldr + hdr + payload[:n1], payload[n1:]
 assert len(out) <= LIMIT and len(out2) <= LIMIT, (len(out), len(out2))
