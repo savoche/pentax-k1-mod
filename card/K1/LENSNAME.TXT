@@ -1,0 +1,3 @@
+# Lens names for the af adjust "saved lenses" list (optional): "series id name", one lens per line.
+# Use the two numbers the list shows; a name here overrides the built-in one. Lines starting with # are ignored.
+# 8 255 Sigma 35/1.4 Art

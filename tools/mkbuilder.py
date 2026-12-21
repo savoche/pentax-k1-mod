@@ -3,7 +3,7 @@
 import base64, json, os
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 names = ["card/script/startup.ttl", "card/K1/MENU.BIN", "card/K1/MENU2.BIN", "card/K1/FONT.BIN", "card/K1/CMD.TXT",
-         "card/K1/LENSES.TXT", "setup/script-mode-on/00077970.562", "setup/script-mode-off/00077970.562"]
+         "card/K1/LENSES.TXT", "card/K1/LENSNAME.TXT", "setup/script-mode-on/00077970.562", "setup/script-mode-off/00077970.562"]
 files = {n: base64.b64encode(open(os.path.join(root, n), "rb").read()).decode() for n in names}
 version = open(os.path.join(root, "VERSION")).read().strip()
 page = open(os.path.join(root, "tools/builder.html"), encoding="utf-8").read()

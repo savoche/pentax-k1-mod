@@ -54,7 +54,8 @@
         Open the card door, switch on; the camera switches itself off after about 2 s. Switch off, close the door,
         delete the two files.</li>
       <li><code>2_mod</code>: copy its contents (<code>script</code> and <code>K1</code>) to the card's root, edit
-        <code>K1\LENSES.TXT</code>, switch on. The camera shows <code>MENU_LOADED</code>.</li>
+        <code>K1\LENSES.TXT</code> (and, optionally, <code>K1\LENSNAME.TXT</code>: names for the af adjust tab's saved lenses list), switch on.
+        The camera shows <code>MENU_LOADED</code>.</li>
       <li><code>3_uninstall</code>: script mode off, done the same way as step 1. Or just remove the
         <code>script</code> folder from the card.</li>
     </ol>
@@ -196,6 +197,7 @@ const README = `pentax-k1-mod ${VERSION} for the Pentax K-1 (Mark I), firmware 2
 
 2_mod
   Copy the folders script and K1 to the card's root. Edit K1\\LENSES.TXT for your lenses.
+  Optional: K1\\LENSNAME.TXT, names for the af adjust tab's saved lenses list.
   Switch on: the camera shows MENU_LOADED and LENSES n.
   The mod's menu: hold Lock for 1.5 s. Front dial = tab, up/down = item,
   rear dial, left/right or OK = value; half-press, MENU, INFO or Lock closes it.

@@ -688,9 +688,10 @@ static u32 zoom_steps(const struct lens *l, u16 *out)
 
 static void cal_toggle(void);
 static void cal_wr_press(void);
+static void ll_open(void);
 static void change(int d)
 {
-    if (sel >= 5) { if (sel == 5) cal_toggle(); else if (sel == 7) cal_wr_press(); return; }   /* 8..10: config rows, read only */
+    if (sel >= 5) { if (sel == 5) cal_toggle(); else if (sel == 7) cal_wr_press(); else if (sel == 11 && d > 0) ll_open();   /* IT_LL */ return; }   /* 8..10: config rows, read only */
     mark_dirty(polls);
     if (sel == 0) {
         int n = cur_lens + d;
@@ -1051,16 +1052,32 @@ static void cal_step(void)
 #define fw_afa_store  ((void (*)(u32, u32, int))0x4063D784)
 #define fw_afa_eff    ((void (*)(u32, u32))0x4063DA5C)
 #define fw_af_apply   ((void (*)(void *))0x4062687C)
-static const char *cal_write(void)
+#define fw_afa_cur    ((int (*)(u32, void *))0x4063DAE0)   /* effective value for a lens info, also stored to S+0x612 */
+#define fw_afa_tbl    ((void (*)(u32, u16 *))0x4063DCE0)   /* all 20 entries -> u16[100] */
+#define fw_afa_tblset ((void (*)(u32, const u16 *, u32))0x4063DC80)   /* u16[100] -> S and copy (USB vendor command path) */
+#define fw_afa_cntset ((void (*)(u32, u32, u32))0x4063DC18)          /* count -> S and copy (same path) */
+static u32 afa_s1(void)
 {
-    u32 s1 = *(volatile u32 *)0x4126F8C8u, info[0x24], ser, id;
-    int old;
-    if (s1 < 0x41200000u || s1 >= 0x48000000u || (s1 & 3)) return "camera not ready";
+    u32 s1 = *(volatile u32 *)0x4126F8C8u;
+    if (s1 < 0x41200000u || s1 >= 0x48000000u || (s1 & 3)) return 0;
     if (fw_set_diff(s1)) fw_set_sync(s1);
+    return s1;
+}
+static void afa_mount_key(u32 s1, u32 eff)   /* mounted lens -> S's lens key; eff: and its value -> S+0x612 */
+{
+    u32 info[0x24];
     fw_li_ctor(info);
     fw_li_get(HELPER, info);
     fw_afa_key(s1, info);
+    if (eff) fw_afa_cur(s1, info);
     fw_li_dtor(info);
+}
+static const char *cal_write(void)
+{
+    u32 s1 = afa_s1(), ser, id;
+    int old;
+    if (!s1) return "camera not ready";
+    afa_mount_key(s1, 0);
     ser = *(volatile u8 *)(s1 + 0x46B4); id = *(volatile u16 *)(s1 + 0x46B6);
     cal_log("lens", (int)ser, (int)id);
     if (!fw_afa_ok(s1)) return "no AF lens";
@@ -1088,13 +1105,146 @@ static void cal_wr_press(void)       /* first press asks, a second one within 5 
     if (afw_err) cal_log("refused", cal_sug, 0);
 }
 
+/* ---- saved lenses: the camera's Apply One table (S+0x618 count, 10-byte entries {series, id, 1, value,
+ * recency}), shown in our menu. A value is changed as the camera's AF Fine Adjustment screen does it:
+ * the entry's series/id into S's lens key, 0x4063D784(S, 1, value) (updates S and the common copy, makes
+ * it the most recent), then the mounted lens key back. The camera has no per-lens delete; it is done
+ * with the setters the USB vendor command "set AF adjust table" uses (0x4063DC80 table, 0x4063DC18 count,
+ * both copies): entry removed, later ones moved up, recency numbers above it lowered (as 0x406526A8 does).
+ * Then 0x4063DAE0 (mounted lens value -> S+0x612) and the notify 0x4062687C as for the write row. */
+#include "lensnames.h"
+#define LL_ROWS 7
+#define LL_DEL  (-99)
+static u8 ll_on, ll_n, ll_sel, ll_top, ll_st, ll_mnt;   /* ll_st: 0, 1 asked, 2 done, 3 refused; ll_mnt = index + 1 */
+static s16 ll_val;                /* pending value of the selected entry (LL_DEL: delete) */
+static u16 ll_e[100];
+static u32 ll_t;
+static const char *ll_err;
+static char *ll_txt;              /* K1\LENSNAME.TXT */
+static void ll_load(void)
+{
+    u32 s1 = afa_s1(), i, ms, mi;
+    ll_n = 0; ll_mnt = 0;
+    if (!s1) return;
+    afa_mount_key(s1, 0);
+    ms = *(volatile u8 *)(s1 + 0x46B4); mi = *(volatile u16 *)(s1 + 0x46B6);
+    i = fw_afa_count(s1);
+    ll_n = (u8)(i > 20 ? 20 : i);
+    fw_afa_tbl(s1, ll_e);
+#ifdef EMU_LL_FILL        /* emulator test: fill the table through the camera's own store */
+    if (ll_n < 3) {
+        static const u16 f[] = { 4, 12, 3, 8, 64, -5, 8, 62, 12, 7, 243, 15, 4, 24, -2, 5, 10, 0, 8, 66, 7, 4, 39, -1, 7, 58, 18, 9, 77, -20 };
+        for (i = 0; i < sizeof(f) / sizeof(f[0]); i += 3) {
+            *(volatile u8 *)(s1 + 0x46B4) = (u8)f[i]; *(volatile u16 *)(s1 + 0x46B6) = f[i + 1];
+            fw_afa_store(s1, 1, (s16)f[i + 2]);
+        }
+        afa_mount_key(s1, 0);
+        i = fw_afa_count(s1); ll_n = (u8)(i > 20 ? 20 : i);
+        fw_afa_tbl(s1, ll_e);
+    }
+#endif
+    for (i = 0; i < ll_n; i++) if (ms > 2 && ll_e[i * 5] == ms && ll_e[i * 5 + 1] == mi) ll_mnt = (u8)(i + 1);
+    if (ll_sel >= ll_n) ll_sel = ll_n ? ll_n - 1 : 0;
+    ll_val = (s16)ll_e[ll_sel * 5 + 3];
+}
+static void ll_open(void)
+{
+    int n;
+    if (!ll_txt) ll_txt = (char *)fw_pool_alloc(*(u32 *)0x412011C4u, 0x830, 0, 0);
+    if ((u32)ll_txt < 0x40000000u) ll_txt = 0;
+    else if ((n = fw_readfile("C:\\K1\\LENSNAME.TXT", ll_txt, 0x830)) <= 0) ll_txt[0] = 0;
+    ll_on = 1; ll_st = 0; ll_top = 0;
+    ll_load();
+    if (ll_mnt) ll_sel = ll_mnt - 1;
+    ll_val = (s16)ll_e[ll_sel * 5 + 3];
+}
+static int rdnum(const char **p)
+{
+    const char *s = *p;
+    int v = 0, k = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    while (*s >= '0' && *s <= '9') { v = v * 10 + *s++ - '0'; k++; }
+    *p = s;
+    return k ? v : -1;
+}
+static void ll_name(u32 ser, u32 id, char *o, u32 max)   /* user name, built-in name or "" */
+{
+    const char *s = ll_txt, *n = 0;
+    u32 i = 0;
+    while (s && *s && !n) {          /* lines "series id name"; others ignored */
+        const char *l = s;
+        if (rdnum(&l) == (int)ser && rdnum(&l) == (int)id && (*l == ' ' || *l == '\t')) { while (*l == ' ' || *l == '\t') l++; n = l; }
+        while (*s && *s != '\n') s++;
+        if (*s) s++;
+    }
+    for (s = lens_names; !n && *s; s += 2, s += tlen(s) + 1)
+        if ((u8)s[0] == ser && (u8)s[1] == id) n = s + 2;
+    while (n && *n && *n != '\r' && *n != '\n' && i < max) o[i++] = *n++;
+    o[i] = 0;
+}
+static void ll_step(int d)
+{
+    int v = ll_val;
+    if (!ll_n) return;
+    if (v == LL_DEL) { if (d > 0) v = -CAL_MAX; }
+    else { v += d; if (v > CAL_MAX) v = CAL_MAX; if (v < -CAL_MAX) v = LL_DEL; }
+    ll_val = (s16)v; ll_st = 0;
+}
+static const char *ll_apply(u32 i, int v)
+{
+    u32 s1 = afa_s1(), n, ser = ll_e[i * 5], id = ll_e[i * 5 + 1], j;
+    u16 t[100];
+    int old = (s16)ll_e[i * 5 + 3];
+    if (!s1) return "camera not ready";
+    n = fw_afa_count(s1);
+    fw_afa_tbl(s1, t);
+    if (i >= n || n > 20 || t[i * 5] != ser || t[i * 5 + 1] != id) return "list changed";
+    cal_log("llens", (int)ser, (int)id);
+    if (v == LL_DEL) {
+        u32 x = t[i * 5 + 4];
+        for (j = 0; j < n; j++) if (t[j * 5 + 4] > x) t[j * 5 + 4]--;
+        for (j = i * 5; j + 5 < n * 5; j++) t[j] = t[j + 5];
+        for (j = (n - 1) * 5; j < n * 5; j++) t[j] = 0;
+        fw_afa_tblset(s1, t, 0xFF);
+        fw_afa_cntset(s1, n - 1, 0xFF);
+    } else {
+        *(volatile u8 *)(s1 + 0x46B4) = (u8)ser; *(volatile u16 *)(s1 + 0x46B6) = (u16)id;
+        fw_afa_store(s1, 1, v);
+    }
+    afa_mount_key(s1, 1);             /* the mounted lens's key and value back */
+    resume_camera();
+    fw_af_apply(HELPER);
+    pause_camera();
+    cal_refresh();
+    if (v == LL_DEL) cal_log("ldelete", old, (int)n - 1); else cal_log("lwrite", v, old);
+    cal_log("applied", cal_applied(), cal_mode);
+    return 0;
+}
+static void ll_ok(void)              /* first press asks, a second one within 5 s writes / deletes */
+{
+    u32 t = MS_NOW - ll_t;
+    if (!ll_n || ll_val == (s16)ll_e[ll_sel * 5 + 3]) return;
+    if (ll_st == 1 && t < 400) return;
+    if (ll_st != 1 || t > 5000) { ll_st = 1; ll_t = MS_NOW; return; }
+    ll_err = ll_apply(ll_sel, ll_val);
+    ll_st = ll_err ? 3 : 2;
+    if (ll_err) cal_log("refused", ll_val, 0); else ll_err = ll_val == LL_DEL ? "deleted" : "written";
+    ll_load();
+}
+static void ll_move(int d)
+{
+    if (!ll_n) return;
+    ll_sel = (u8)(d < 0 ? (ll_sel ? ll_sel - 1 : ll_n - 1) : (ll_sel + 1 < ll_n ? ll_sel + 1 : 0));
+    ll_val = (s16)ll_e[ll_sel * 5 + 3]; ll_st = 0;
+}
+
 /* menu model: tabs of items; an item is an id handled by change() / item_value() */
-enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_NONE };
+enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_NONE };
 static const char *const tab_name[4] = { "lens", "shooting", "af adjust", "config" };
-static const u8 tab_items[4][6] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_NONE } };
-static const char *const item_name[11] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches" };
+static const u8 tab_items[4][6] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_NONE } };
+static const char *const item_name[12] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses" };
 #define KEYS_HELP "Hold Lock 1.5 s to open. Front dial: tab. Up/down: item. Rear dial, left/right or OK: value. Half-press, MENU, INFO or Lock close."
-static const char *const item_help[11] = {
+static const char *const item_help[12] = {
     "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
     "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
@@ -1103,7 +1253,9 @@ static const char *const item_help[11] = {
     "OK starts and closes the menu. Tripod, flat target at 50x focal length, wide open, centre point. Per round: LV, focus, lever MF, leave LV, half-press 3x. 3 rounds; the last ends after 3 presses.",
     "How far the viewfinder AF is from the Live View focus, in Fine Adjustment steps, with the spread between rounds. Under 0.5 step: nothing to change. A spread over 1 step: repeat.",
     "AF Fine Adjustment for the mounted lens: the value in use now. After a calibration the measured value: press OK twice to write it (Apply One, as the Custom menu does). * = beyond the camera menu's +-10: it works, but the menu's keys only step it toward 0.",
-    KEYS_HELP, KEYS_HELP, KEYS_HELP };
+    KEYS_HELP, KEYS_HELP, KEYS_HELP,
+    "The camera's AF Fine Adjustment values per lens (Apply One, up to 20). OK or right: open the list, to change or delete the value of any lens in it." };
+#define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -20: delete. OK twice: write. MENU, INFO, Lock or half-press: back."
 static u8 tab, row;
 static u32 nrows(void) { u32 n = 0; while (n < 6 && tab_items[tab][n] != IT_NONE) n++; return n; }
 static u32 steps10(int u, char *o, int sign)   /* units (2 per step) -> "+0.5" ("0.1" without sign) */
@@ -1155,9 +1307,64 @@ static void item_value(u32 id, char *t)
     case IT_VER: { const char *v = "K-1 MOD " K1MOD_VERSION "  fw 2.51"; while (*v) t[i++] = *v++; } break;
     case IT_LP: i = num(nlens, t); { const char *v = " loaded"; while (*v) t[i++] = *v++; } break;
     case IT_PATCH: { const char *v = hooks_on ? "installed" : "not yet"; while (*v) t[i++] = *v++; } break;
+    case IT_LL: { u32 s1 = *(volatile u32 *)0x4126F8C8u, c = s1 >= 0x41200000u && s1 < 0x48000000u && !(s1 & 3) ? *(volatile u16 *)(s1 + 0x618) : 0; i = num(c > 20 ? 20 : c, t); t[i++] = ' '; t[i++] = '>'; } break;
     case IT_PK: { const char *v = pk_steady ? "steady" : "blink"; while (v[i]) { t[i] = v[i]; i++; } } break;
     }
     t[i] = 0;
+}
+static u32 ll_code(u32 i, char *t)  /* "4 12" */
+{
+    u32 k = num(ll_e[i * 5] % 1000, t), v = ll_e[i * 5 + 1], n = 0;
+    char d[6];
+    t[k++] = ' ';
+    do { d[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+    while (n) t[k++] = d[--n];
+    t[k] = 0;
+    return k;
+}
+static void ll_draw(void)
+{
+    u32 i, k;
+    char t[72];
+    if (!ll_n) {
+        text(0, 44, 120, "no lenses saved", C_TEXT, SCR_W - 40);
+        text_wrap(44, 160, SCR_W - 88, "Camera: Custom menu > AF Fine Adjustment > Apply One, or the af adjust write row.", C_DIM, 3);
+    }
+    if (ll_sel < ll_top) ll_top = ll_sel;
+    if (ll_sel >= ll_top + LL_ROWS) ll_top = (u8)(ll_sel - LL_ROWS + 1);
+    if (ll_top + LL_ROWS > ll_n) ll_top = (u8)(ll_n > LL_ROWS ? ll_n - LL_ROWS : 0);   /* after a delete */
+    for (i = ll_top; i < ll_n && i < ll_top + (u32)LL_ROWS; i++) {
+        int y = 112 + (int)(i - ll_top) * 34, sel_ = i == ll_sel, v = (s16)ll_e[i * 5 + 3];
+        if (sel_) rect(32, y - 2, SCR_W - 64 - 16, 32, C_ACC);
+        if (ll_mnt == i + 1) rect(34, y, 5, 28, sel_ ? C_DARK : C_ACC);
+        ll_code(i, t);
+        text(1, 46, y + 4, t, sel_ ? C_DARK : C_DIM, 130);
+        ll_name(ll_e[i * 5], ll_e[i * 5 + 1], t, 30);
+        text(0, 134, y, t, sel_ ? C_DARK : C_TEXT, 520);
+        k = (u32)snum(v, t);
+        if (v > 10 || v < -10) t[k++] = '*';
+        if (sel_ && ll_val != v) {
+            t[k++] = ' '; t[k++] = '>'; t[k++] = ' ';
+            if (ll_val == LL_DEL) { t[k++] = 'd'; t[k++] = 'e'; t[k++] = 'l'; }
+            else k += (u32)snum(ll_val, t + k);
+        }
+        t[k] = 0;
+        text(0, SCR_W - 52 - (int)k * fnt[0].cw, y, t, sel_ ? C_DARK : C_ACC, SCR_W - 40);
+    }
+    if (ll_n > LL_ROWS) {                /* scroll bar */
+        rect(SCR_W - 42, 110, 4, 238, C_PANEL);
+        rect(SCR_W - 42, 110 + (int)udiv(238u * ll_top, ll_n), 4, (int)udiv(238u * LL_ROWS, ll_n), C_DIM);
+    }
+    rect(24, 364, SCR_W - 48, 1, C_DIM);
+    if (ll_st == 1 && ll_n) {
+        const char *v = ll_val == LL_DEL ? "OK again to DELETE " : "OK again to write ";
+        k = 0; while (*v) t[k++] = *v++;
+        if (ll_val != LL_DEL) { k += (u32)snum(ll_val, t + k); t[k++] = ' '; }
+        k += ll_code(ll_sel, t + k); t[k++] = ' ';
+        ll_name(ll_e[ll_sel * 5], ll_e[ll_sel * 5 + 1], t + k, 70 - k);
+        text(1, 24, 374, t, C_ACC, SCR_W - 24);
+    } else if (ll_st >= 2) text(1, 24, 374, ll_err, C_ACC, SCR_W - 24);
+    else text_wrap(24, 374, SCR_W - 48, LL_HELP, C_TEXT, 4);
 }
 static void gfx_draw(void)
 {
@@ -1179,6 +1386,7 @@ static void gfx_draw(void)
     }
     /* content */
     frame(24, 104, SCR_W - 48, 250, C_DIM);
+    if (ll_on) { ll_draw(); gfx_show(); return; }
     for (i = 0; i < n; i++) {
         u32 id = tab_items[tab][i];
         int y = 116 + (int)i * 40, sel_ = i == row;
@@ -1239,6 +1447,16 @@ static void run_menu(void)
         d = fd + rd;
         if (k || d) idle = 0;
         if (!(idle & 127) && !fw_sc_ison(sc)) { fw_sc_on(sc); woke = 1; }   /* went dark while open */
+        if (gfx_ok && ll_on) {             /* saved lenses list */
+            if (e & 0x10) ll_on = 0;
+            else if (e & 0x20) ll_ok();
+            else if ((e & 0x01) || fd < 0) ll_move(-1);
+            else if ((e & 0x02) || fd > 0) ll_move(1);
+            else if ((e & 0x0C) || rd) ll_step(rd ? rd : (e & 0x08) ? 1 : -1);
+            else { if (OSD1_SA != (u32)fb) gfx_show(); continue; }
+            gfx_draw();
+            continue;
+        }
         if (e & 0x10) break;
         if ((e & 0x20) && !rd) { e |= 0x08; }      /* OK acts like right / one rear-dial step */
         if (gfx_ok) {                      /* front dial: tab, up/down: item, rear dial or left/right: value */
@@ -1263,6 +1481,7 @@ static void run_menu(void)
             draw();
         }
     }
+    ll_on = 0;
     if (state_dirty) save_state();
     if (hooks_on && cur_lens >= 0) { const char *e = exif_hook_install(); if (!e) e = lensmodel_install(); if (e) { msg = e; if (gfx_ok) gfx_draw(); else draw(); fw_dly_tsk(2000); } }
     while (!PWR_OFF && (K_UP || K_DOWN || K_LEFT || K_RIGHT || K_INFO || K_MENU || K_LOCK || K_OK || K_HALF)) fw_dly_tsk(10);

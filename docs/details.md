@@ -139,3 +139,22 @@ key's sha256. Neither the firmware nor the key is in the page.
   Camera menu (C4 item 25, draw 0x407DD4EC): shows the number (+15, +20, -30); slider marker x = 0x72 + (v+10)*24 (only clamped
   below -10, drawn off the scale/clipped above +10, no table index); the arrows and keys work only while -10 < v < 10 in that direction,
   so an out-of-range value can only be stepped toward 0 by 1 (+15 right: stays, left: +14); MENU cancels, OK keeps it. No crash.
+- Saved lenses list (af adjust tab, row 4). Table read with 0x4063DCE0(S1, u16[100]) (20 entries from S+0x14 slot 0) and
+  0x4063DCC8 (count), after the S1/copy sync; the mounted lens's key via the lens info object as above marks its row. Entry field 4
+  is a recency number (0 = oldest; 0x40652658 finds 0 to replace when full), not a position: 0x4063D784 lowers the numbers above the
+  entry's own (0x406526A8) and gives it count-1. Field 2 = 1 (0 makes 0x4063DAE0 fall back to the Apply All value).
+  Change (any lens): the entry's series/id into S1+0x46B4/+0x46B6, 0x4063D784(S1, 1, v) (the camera screen's store, both copies),
+  then the mounted key back and 0x4063DAE0(S1, info) (mounted lens value -> S+0x612 and copy), then the notify 0x4062687C with
+  the camera tasks resumed. 0x4063DAE0 reads the lens from the info object, not from S's key, so the key swap does not touch the AF.
+  Delete: the camera has none per lens; its screen's *Reset Individual Settings* clears the whole table (emulator: count 0, all
+  entries 0, both copies). We use the setters of the USB vendor command that writes the whole table (0x40889A48 in
+  VendorCommandUser.cpp: 0x4063DC18(S, count, 0xFF), 0x4063DC80(S, u16[100], 0xFF), both write S and the copy): entry removed,
+  later ones moved up, recency numbers above its own lowered, last slot zeroed, count - 1; then as for a change.
+  Emulator (10 entries made with the camera's store, test build -DEMU_LL_FILL): changes of non-mounted lenses (value and recency
+  as the camera screen makes them), deletes of the last, a middle and the mounted entry; S1 table == copy after each; mounted
+  key and S+0x612 / shared 0x41602080/81 unchanged by other lenses' changes (01/FC), at once for the mounted lens (01/FE, after
+  its delete 01/00 = the Apply All fallback); kept over power-off; the camera screen afterwards shows "Unset" for a deleted lens,
+  stores a new value (appended, recency 8) and its Reset clears all. AFCAL.TXT: `llens series id`, `lwrite new old`,
+  `ldelete old count`. Names: built-in `src/lensnames.h` (tools/mklensnames.py from exiftool's Pentax LensType table: Pentax
+  series 3-8, ids < 256, 152 lenses, 2.75 KB), overridden by `K1\LENSNAME.TXT` (8.3 name: the long name was not found by the
+  camera's file read in the emulator).
