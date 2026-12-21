@@ -690,7 +690,7 @@ static void cal_toggle(void);
 static void cal_wr_press(void);
 static void change(int d)
 {
-    if (sel >= 5) { if (sel == 5) cal_toggle(); else if (sel == 9) cal_wr_press(); return; }
+    if (sel >= 5) { if (sel == 5) cal_toggle(); else if (sel == 7) cal_wr_press(); return; }   /* 8..10: config rows, read only */
     mark_dirty(polls);
     if (sel == 0) {
         int n = cur_lens + d;
@@ -869,6 +869,7 @@ static s8 cal_sug, cal_spread, cal_now_;
 static u8 cal_lim;               /* suggestion clamped to -CAL_MAX..+CAL_MAX */
 static s16 cal_d;
 static u8 cal_rn;                /* rounds behind the result */
+static u8 goto_res;              /* one-shot: open the menu on the af adjust result row */
 static u8 afw_st;                /* write row: 0 idle, 1 asked to confirm, 2 written, 3 refused */
 static u32 afw_t;                /* time of the first press */
 static const char *afw_err;
@@ -951,7 +952,7 @@ static void cal_finish(void)
     char b[40];
     u32 i = 0, k;
     int d, mn, mx, now, sg;
-    cal_run = 0;
+    cal_run = 0; goto_res = 1;            /* next menu open: af adjust tab, result row */
     cal_refresh();
     cal_log("finish", cal_nr, cal_np);
     if (!cal_nr) { cal_clear(); return; }
@@ -1079,6 +1080,7 @@ static const char *cal_write(void)
 static void cal_wr_press(void)       /* first press asks, a second one within 5 s writes */
 {
     u32 t = MS_NOW - afw_t;
+    if (!cal_have || cal_run) return;             /* nothing to write yet */
     if (afw_st == 1 && t < 400) return;           /* one dial turn may give several steps */
     if (afw_st != 1 || t > 5000) { afw_st = 1; afw_t = MS_NOW; return; }
     afw_err = cal_write();
@@ -1087,11 +1089,12 @@ static void cal_wr_press(void)       /* first press asks, a second one within 5 
 }
 
 /* menu model: tabs of items; an item is an id handled by change() / item_value() */
-enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SUG, IT_CUR, IT_WR, IT_NONE };
-static const char *const tab_name[4] = { "lens", "shooting", "af adjust", "info" };
-static const u8 tab_items[4][6] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_NONE }, { IT_CAL, IT_RES, IT_SUG, IT_CUR, IT_WR, IT_NONE }, { IT_NONE } };
-static const char *const item_name[10] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "suggested", "applied now", "write" };
-static const char *const item_help[10] = {
+enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_NONE };
+static const char *const tab_name[4] = { "lens", "shooting", "af adjust", "config" };
+static const u8 tab_items[4][6] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_NONE } };
+static const char *const item_name[11] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches" };
+#define KEYS_HELP "Hold Lock 1.5 s to open. Front dial: tab. Up/down: item. Rear dial, left/right or OK: value. Half-press, MENU, INFO or Lock close."
+static const char *const item_help[11] = {
     "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
     "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
@@ -1099,11 +1102,10 @@ static const char *const item_help[10] = {
     "How Live View focus peaking (camera menu: Contrast Detection AF > Focus Peaking) shows edges: blinking or steady.",
     "OK starts and closes the menu. Tripod, flat target at 50x focal length, wide open, centre point. Per round: LV, focus, lever MF, leave LV, half-press 3x. 3 rounds; the last ends after 3 presses.",
     "How far the viewfinder AF is from the Live View focus, in Fine Adjustment steps, with the spread between rounds. Under 0.5 step: nothing to change. A spread over 1 step: repeat.",
-    "The value to use: the correction in use now plus the measured error, rounded. Write it with the row below, or enter it under Custom menu > AF Fine Adjustment > Apply One. Up to +-20: the camera menu only goes to +-10.",
-    "The correction the AF is using now (Fine Adjustment mode in brackets). Lens-specific: Apply One is stored per lens.",
-    "Writes the suggested value as AF Fine Adjustment Apply One for the mounted lens and sets the mode to Apply One, as the Custom menu does. OK twice. Over +-10 works; the camera menu shows it, its keys only step toward 0." };
+    "AF Fine Adjustment for the mounted lens: the value in use now. After a calibration the measured value: press OK twice to write it (Apply One, as the Custom menu does). * = beyond the camera menu's +-10: it works, but the menu's keys only step it toward 0.",
+    KEYS_HELP, KEYS_HELP, KEYS_HELP };
 static u8 tab, row;
-static u32 nrows(void) { u32 n = 0; while (n < 5 && tab_items[tab][n] != IT_NONE && (tab_items[tab][n] != IT_WR || cal_have)) n++; return n; }
+static u32 nrows(void) { u32 n = 0; while (n < 6 && tab_items[tab][n] != IT_NONE) n++; return n; }
 static u32 steps10(int u, char *o, int sign)   /* units (2 per step) -> "+0.5" ("0.1" without sign) */
 {
     u32 i = 0, a = (u32)(u < 0 ? -u : u), t = a * 5;
@@ -1135,22 +1137,24 @@ static void item_value(u32 id, char *t)
             i += steps10(cal_spread, t + i, 0); t[i++] = ')';
         } else { t[i++] = '-'; }
         break;
-    case IT_SUG:
-        if (cal_have) {
-            int big = cal_sug > 10 || cal_sug < -10;
-            const char *v = cal_lim ? " (limit; needs more)" : cal_sug == cal_now_ ? " (keep, no change)" :
-                            big ? " (beyond menu range)" : " (now ";
-            i += (u32)snum(cal_sug, t); while (*v) t[i++] = *v++;
-            if (!cal_lim && !big && cal_sug != cal_now_) { i += (u32)snum(cal_now_, t + i); t[i++] = ')'; }
-        } else { t[i++] = '-'; }
+    case IT_SET:
+        if (!cal_have || cal_run) {
+            const char *v = cal_mode == 1 ? " (apply all)" : cal_mode == 2 ? " (apply one)" : " (off)";
+            i += (u32)snum(cal_applied(), t); while (*v) t[i++] = *v++;
+        } else if (afw_st == 3) { const char *v = afw_err; while (*v) t[i++] = *v++; }
+        else {
+            const char *v = afw_st == 1 ? "OK again to write " : "";
+            while (*v) t[i++] = *v++;
+            i += (u32)snum(cal_sug, t + i);
+            if (cal_sug > 10 || cal_sug < -10) t[i++] = '*';
+            v = afw_st == 2 ? " (written)" : afw_st == 1 ? "" : " -> write (now ";
+            while (*v) t[i++] = *v++;
+            if (!afw_st) { i += (u32)snum(cal_applied(), t + i); t[i++] = ')'; }
+        }
         break;
-    case IT_CUR:
-        { const char *v = cal_mode == 1 ? " (apply all)" : cal_mode == 2 ? " (apply one)" : " (off)";
-          i += (u32)snum(cal_applied(), t); while (*v) t[i++] = *v++; } break;
-    case IT_WR:
-        { const char *v = afw_st == 1 ? "press OK again to write" : afw_st == 3 ? afw_err : afw_st == 2 ? "written " : "";
-          while (*v) t[i++] = *v++;
-          if (afw_st == 0 || afw_st == 2) i += (u32)snum(cal_sug, t + i); } break;
+    case IT_VER: { const char *v = "K-1 MOD " K1MOD_VERSION "  fw 2.51"; while (*v) t[i++] = *v++; } break;
+    case IT_LP: i = num(nlens, t); { const char *v = " loaded"; while (*v) t[i++] = *v++; } break;
+    case IT_PATCH: { const char *v = hooks_on ? "installed" : "not yet"; while (*v) t[i++] = *v++; } break;
     case IT_PK: { const char *v = pk_steady ? "steady" : "blink"; while (v[i]) { t[i] = v[i]; i++; } } break;
     }
     t[i] = 0;
@@ -1175,15 +1179,6 @@ static void gfx_draw(void)
     }
     /* content */
     frame(24, 104, SCR_W - 48, 250, C_DIM);
-    if (tab == 3) {
-        int y = 120;
-        text(0, 44, y, "K-1 MOD " K1MOD_VERSION, C_TEXT, SCR_W - 40); y += 36;
-        t[0] = 0; i = num(nlens, t); t[i] = 0;
-        text(1, 44, y, "lens profiles loaded:", C_DIM, 400); text(1, 44 + 22 * fnt[1].cw, y, t, C_TEXT, SCR_W - 40); y += 28;
-        text(1, 44, y, hooks_on ? "camera patches: installed" : "camera patches: waiting for start-up", C_DIM, SCR_W - 40); y += 28;
-        text(1, 44, y, "front dial: tab   up/down: item", C_DIM, SCR_W - 40); y += 28;
-        text(1, 44, y, "rear dial / left/right / OK: value", C_DIM, SCR_W - 40);
-    }
     for (i = 0; i < n; i++) {
         u32 id = tab_items[tab][i];
         int y = 116 + (int)i * 40, sel_ = i == row;
@@ -1198,7 +1193,7 @@ static void gfx_draw(void)
     rect(24, 364, SCR_W - 48, 1, C_DIM);
     if (msg) text(1, 24, 374, msg, C_ACC, SCR_W - 24);
     else if (n) text_wrap(24, 374, SCR_W - 48, item_help[tab_items[tab][row]], C_TEXT, 4);
-    else text_wrap(24, 374, SCR_W - 48, "Hold Lock 1.5 s to open this menu. A half-press, MENU, INFO or Lock close it.", C_TEXT, 4);
+    else text_wrap(24, 374, SCR_W - 48, KEYS_HELP, C_TEXT, 4);
     gfx_show();
 }
 
@@ -1217,10 +1212,19 @@ static void run_menu(void)
     if (woke) { fw_sc_on(sc); fw_dly_tsk(200); }
     gfx_load();
     msg = 0;
-#ifdef EMU_HOTKEY_INFO          /* emulator test build: no real defocus, fake a result to write */
+#ifdef EMU_GOTO
+    if (!cal_have) goto_res = 1;     /* emulator: test the one-shot */
+#endif
+#if defined(EMU_HOTKEY_INFO) && !defined(EMU_NO_FAKE)   /* emulator test build: no real defocus, fake a result to write */
     if (!cal_have) { cal_have = 1; cal_d = 28; cal_sug = -4; cal_now_ = (s8)cal_applied(); cal_spread = 4; }
 #endif
-    if (gfx_ok) { tab = 0; row = 0; gfx_draw(); }
+    if (gfx_ok) {
+        u32 s1 = *(volatile u32 *)0x4126F8C8u;
+        /* camera setting 0x189 "Save Menu Location" (Custom 4, item 23): 1 = save, 0 = reset (menu opens on the first tab) */
+        if (goto_res) { tab = 2; row = 1; goto_res = 0; }
+        else if (!(s1 >= 0x41200000u && s1 < 0x48000000u && !(s1 & 3) && (fw_getset(s1, 0x189, 0xFF) & 0xFF) == 1)) { tab = 0; row = 0; }
+        gfx_draw();
+    }
     else { clear_lines(); sel = 0; draw(); }
     for (;;) {
         int fd, rd;

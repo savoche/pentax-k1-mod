@@ -23,6 +23,7 @@
 - Lock (key bitmap 0x41600020, byte 1 bit 6) held 1.5 s. While the menu is open ten UI tasks are
   suspended (ReleaseDriveService, ReleaseCheckService, SwitchService, Scheduler, AppSwitcher,
   CameraUiService, GuiApp, SchdlrGui, SchedulerUi, AESwitchDial). Text via the shell's `script_osd`.
+- Camera setting 0x189 = Custom menu 4 item 23 "Save Menu Location" (found by diffing settings 0..0x1AD with k1sdump): 0 = Reset Menu Location (the camera's menu opens on its first tab), 1 = Save. The camera keeps the last menu page in 0x0FA and the item in 0x0FB (0xFB = 9 with the cursor in the tab bar). The mod's menu follows 0x189 (read with 0x4063DA90).
 - State in `K1\STATE.TXT` (shell MED_fopen / MED_fputs / MED_fclose).
 
 ## Aperture
