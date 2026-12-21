@@ -10,6 +10,8 @@
 static u32 rq_tv2;
 static volatile u8 pz_moved;   /* arrows used in playback zoom since the last zoom start */
 static u8 fz_off;
+static u8 iso_min;      /* lowest ISO: 0 = 100 (stock), 1 = 80 (real sensor floor), 2 = 50 (80 + pull); saved as "I<n>" */
+static u8 iso_cur;      /* index the two ISO-floor sites hold now (5 = stock) */
 static u8 pk_steady;   /* focus peaking: 0 = blink (default), 1 = steady as stock; saved as "P1" */   /* focuszoom switched off in the menu (saved as "Z0") */
 static void tv_to_exif(u32 c, u32 *num, u32 *den, u32 *mn);
 
@@ -261,6 +263,7 @@ static void save_state(void)
     line[i++] = 'A'; line[i++] = (char)('0' + av_mode); line[i++] = ' ';
     line[i++] = 'Z'; line[i++] = fz_off ? '0' : '1'; line[i++] = ' ';
     line[i++] = 'P'; line[i++] = pk_steady ? '1' : '0'; line[i++] = ' ';
+    line[i++] = 'I'; line[i++] = (char)('0' + iso_min); line[i++] = ' ';
     line[i++] = 'L'; i += num(cur_fl % 10000, line + i); line[i++] = ' ';
     for (k = 0; n[k] && i < sizeof(line) - 1; k++) line[i++] = n[k];
     while (i < 60) line[i++] = ' ';   /* "w" doesn't truncate: overwrite what an older, longer line left */
@@ -285,6 +288,7 @@ static void load_state(void)   /* after load_lenses */
     if (p[0] == 'A' && p[1] >= '0' && p[1] <= '2' && p[2] == ' ') { av_mode = p[1] != '0'; p += 3; }
     if (p[0] == 'Z' && (p[1] == '0' || p[1] == '1') && p[2] == ' ') { fz_off = p[1] == '0'; p += 3; }
     if (p[0] == 'P' && (p[1] == '0' || p[1] == '1') && p[2] == ' ') { pk_steady = p[1] == '1'; p += 3; }
+    if (p[0] == 'I' && p[1] >= '0' && p[1] <= '2' && p[2] == ' ') { iso_min = (u8)(p[1] - '0'); p += 3; }
     if (p[0] == 'L' && is_digit(p[1])) { u32 v = 0; p++; while (is_digit(*p)) v = v * 10 + (u32)(*p++ - '0'); if (*p == ' ') p++; fl = v; }
     nm = p;
     while (*p && *p != '\r' && *p != '\n') p++;
@@ -689,8 +693,24 @@ static u32 zoom_steps(const struct lens *l, u16 *out)
 static void cal_toggle(void);
 static void cal_wr_press(void);
 static void ll_open(void);
+/* Lowest ISO: the camera's ISO table index 1 = 50, 2 = 64, 3 = 70, 4 = 80, 5 = 100. Two "mov r0,#5" give the floor:
+ * 0x40623B68 (menus, control panel) and 0x40623B60 (the range the ISO dial uses, recomputed constantly). */
+static const u8 iso_idx[3] = { 5, 4, 1 };
+static const char *iso_apply(void)
+{
+    u32 n = iso_idx[iso_min];
+    const char *e;
+    if (!iso_cur) iso_cur = 5;
+    if (n == iso_cur) return 0;
+    e = patch_word(0x40623B68, 0xE3A00000u | iso_cur, 0xE3A00000u | n);
+    if (!e) e = patch_word(0x40623B60, 0xE3A00000u | iso_cur, 0xE3A00000u | n);
+    if (!e) iso_cur = (u8)n;
+    return e;
+}
+
 static void change(int d)
 {
+    if (sel == 12) { iso_min = (u8)((iso_min + 3 + (d > 0 ? 1 : 2)) % 3); mark_dirty(polls); if (hooks_on) { const char *e = iso_apply(); if (e) msg = e; } return; }
     if (sel >= 5) { if (sel == 5) cal_toggle(); else if (sel == 7) cal_wr_press(); else if (sel == 11 && d > 0) ll_open();   /* IT_LL */ return; }   /* 8..10: config rows, read only */
     mark_dirty(polls);
     if (sel == 0) {
@@ -1239,12 +1259,12 @@ static void ll_move(int d)
 }
 
 /* menu model: tabs of items; an item is an id handled by change() / item_value() */
-enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_NONE };
+enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_NONE };
 static const char *const tab_name[4] = { "lens", "shooting", "af adjust", "config" };
-static const u8 tab_items[4][6] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_NONE } };
-static const char *const item_name[12] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses" };
+static const u8 tab_items[4][6] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_ISO, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_NONE } };
+static const char *const item_name[13] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses", "lowest ISO" };
 #define KEYS_HELP "Hold Lock 1.5 s to open. Front dial: tab. Up/down: item. Rear dial or left/right: value. OK: run/confirm. Half-press, MENU, INFO or Lock close."
-static const char *const item_help[12] = {
+static const char *const item_help[13] = {
     "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
     "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
@@ -1254,7 +1274,8 @@ static const char *const item_help[12] = {
     "How far the viewfinder AF is from the Live View focus, in Fine Adjustment steps, with the spread between rounds. Under 0.5 step: nothing to change. A spread over 1 step: repeat.",
     "AF Fine Adjustment for the mounted lens: the value in use now. After a calibration the measured value: press OK twice to write it (Apply One, as the Custom menu does). * = beyond the camera menu's +-10: it works, but the menu's keys only step it toward 0.",
     KEYS_HELP, KEYS_HELP, KEYS_HELP,
-    "The camera's AF Fine Adjustment values per lens (Apply One, up to 20). OK or right: open the list, to change or delete the value of any lens in it." };
+    "The camera's AF Fine Adjustment values per lens (Apply One, up to 20). OK or right: open the list, to change or delete the value of any lens in it.",
+    "Lowest ISO the dial offers. 80 is the sensor's real floor (a little more highlight room). 50, 64, 70 add exposure without lower gain: like ISO 80 shot brighter, less highlight room. Auto ISO stays at 100+." };
 #define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -20: delete. OK twice: write. MENU, INFO, Lock: back; half-press: close."
 static u8 tab, row;
 static u32 nrows(void) { u32 n = 0; while (n < 6 && tab_items[tab][n] != IT_NONE) n++; return n; }
@@ -1309,6 +1330,7 @@ static void item_value(u32 id, char *t)
     case IT_PATCH: { const char *v = hooks_on ? "installed" : "not yet"; while (*v) t[i++] = *v++; } break;
     case IT_LL: { u32 s1 = *(volatile u32 *)0x4126F8C8u, c = s1 >= 0x41200000u && s1 < 0x48000000u && !(s1 & 3) ? *(volatile u16 *)(s1 + 0x618) : 0; i = num(c > 20 ? 20 : c, t); t[i++] = ' '; t[i++] = '>'; } break;
     case IT_PK: { const char *v = pk_steady ? "steady" : "blink"; while (v[i]) { t[i] = v[i]; i++; } } break;
+    case IT_ISO: { const char *v = iso_min == 2 ? "50" : iso_min == 1 ? "80" : "100"; while (v[i]) { t[i] = v[i]; i++; } } break;
     }
     t[i] = 0;
 }
@@ -1855,7 +1877,7 @@ static u32 pk_wrap(u32 a, u32 b, u32 c, u32 d)
     return r;
 }
 static u8 inst_step;
-#define NINST 27
+#define NINST 26
 static const char *install_step(u32 n)
 {
     switch (n) {
@@ -1887,8 +1909,7 @@ static const char *install_step(u32 n)
     case 22: return patch_word(0x4069994C, 0x0A00004Eu, 0xE320F000u);  /* AF-point button: MF refusal -> nop */
     case 23: return patch_word(0x40699804, 0x0A00001Cu, 0x0A00000Eu);  /* magnifier: MF -> the AF "Select" path */
     case 24: return bl_patch(0x4057E6CC, 0x40628F50u, (u32)&pk_wrap);   /* focus peaking: blink */
-    case 25: return patch_word(0x40623B68, 0xE3A00005u, 0xE3A00001u);   /* lowest ISO index 5 (100) -> 1 (50) */
-    case 26: return patch_word(0x40623B60, 0xE3A00005u, 0xE3A00001u);   /* ... and the exposure program's ISO floor */
+    case 25: return iso_apply();                                         /* lowest ISO (menu: 100 / 80 / 50) */
     }
     return 0;
 }

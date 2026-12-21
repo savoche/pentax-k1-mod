@@ -173,3 +173,4 @@ key's sha256. Neither the firmware nor the key is in the page.
   `ldelete old count`. Names: built-in `src/lensnames.h` (tools/mklensnames.py from exiftool's Pentax LensType table: Pentax
   series 3-8, ids < 256, 152 lenses, 2.75 KB), overridden by `K1\LENSNAME.TXT` (8.3 name: the long name was not found by the
   camera's file read in the emulator).
+- Menu row *lowest ISO* (100 / 80 / 50 = index 5 / 4 / 1) re-patches both sites at once (`iso_apply`, saved as `I<n>` in STATE.TXT). Body RAW test: gain at ISO 80 ≈ 0.84× of ISO 100 (real); at 70/64/50 it stays ≈ 0.8× (pull).
