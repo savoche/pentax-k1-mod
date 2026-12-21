@@ -1243,7 +1243,7 @@ enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, I
 static const char *const tab_name[4] = { "lens", "shooting", "af adjust", "config" };
 static const u8 tab_items[4][6] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_NONE } };
 static const char *const item_name[12] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses" };
-#define KEYS_HELP "Hold Lock 1.5 s to open. Front dial: tab. Up/down: item. Rear dial, left/right or OK: value. Half-press, MENU, INFO or Lock close."
+#define KEYS_HELP "Hold Lock 1.5 s to open. Front dial: tab. Up/down: item. Rear dial or left/right: value. OK: run/confirm. Half-press, MENU, INFO or Lock close."
 static const char *const item_help[12] = {
     "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
     "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
@@ -1459,7 +1459,10 @@ static void run_menu(void)
             continue;
         }
         if (e & 0x10) break;
-        if ((e & 0x20) && !rd) { e |= 0x08; }      /* OK acts like right / one rear-dial step */
+        if ((e & 0x20) && !rd) {           /* OK: runs an action row; on a value row it confirms and closes */
+            u32 it = gfx_ok && nrows() ? tab_items[tab][row] : IT_NONE;
+            if (it == IT_CAL || it == IT_SET || it == IT_LL) e |= 0x08; else break;
+        }
         if (gfx_ok) {                      /* front dial: tab, up/down: item, rear dial or left/right: value */
             u32 n = nrows();
             if (fd) { tab = (u8)((tab + 4 + (fd > 0 ? 1 : 3)) % 4); row = 0; gfx_draw(); }
