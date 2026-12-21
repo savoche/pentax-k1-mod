@@ -710,7 +710,7 @@ static const char *iso_apply(void)
 
 static void change(int d)
 {
-    if (sel == 12) { iso_min = (u8)((iso_min + 3 + (d > 0 ? 1 : 2)) % 3); mark_dirty(polls); if (hooks_on) { const char *e = iso_apply(); if (e) msg = e; } return; }
+    if (sel == 12) { iso_min = (u8)((iso_min + 3 + (d > 0 ? 2 : 1)) % 3);   /* left: lower (100 > 80 > 50), right: higher */ mark_dirty(polls); if (hooks_on) { const char *e = iso_apply(); if (e) msg = e; } return; }
     if (sel >= 5) { if (sel == 5) cal_toggle(); else if (sel == 7) cal_wr_press(); else if (sel == 11 && d > 0) ll_open();   /* IT_LL */ return; }   /* 8..10: config rows, read only */
     mark_dirty(polls);
     if (sel == 0) {
