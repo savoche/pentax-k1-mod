@@ -1255,7 +1255,7 @@ static const char *const item_help[12] = {
     "AF Fine Adjustment for the mounted lens: the value in use now. After a calibration the measured value: press OK twice to write it (Apply One, as the Custom menu does). * = beyond the camera menu's +-10: it works, but the menu's keys only step it toward 0.",
     KEYS_HELP, KEYS_HELP, KEYS_HELP,
     "The camera's AF Fine Adjustment values per lens (Apply One, up to 20). OK or right: open the list, to change or delete the value of any lens in it." };
-#define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -20: delete. OK twice: write. MENU, INFO, Lock or half-press: back."
+#define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -20: delete. OK twice: write. MENU, INFO, Lock: back; half-press: close."
 static u8 tab, row;
 static u32 nrows(void) { u32 n = 0; while (n < 6 && tab_items[tab][n] != IT_NONE) n++; return n; }
 static u32 steps10(int u, char *o, int sign)   /* units (2 per step) -> "+0.5" ("0.1" without sign) */
@@ -1448,6 +1448,7 @@ static void run_menu(void)
         if (k || d) idle = 0;
         if (!(idle & 127) && !fw_sc_ison(sc)) { fw_sc_on(sc); woke = 1; }   /* went dark while open */
         if (gfx_ok && ll_on) {             /* saved lenses list */
+            if ((e & 0x10) && K_HALF) { ll_on = 0; break; }   /* half-press: leave the menu (about to shoot) */
             if (e & 0x10) ll_on = 0;
             else if (e & 0x20) ll_ok();
             else if ((e & 0x01) || fd < 0) ll_move(-1);
