@@ -18,6 +18,8 @@
   factory test command MED_utest (0x409A0544).
 - Patches are installed once the camera has started: at least ~8 s after loading, with the
   status screen or Live View showing.
+- They install with or without `K1\LENSES.TXT` (earlier builds installed none without a lens
+  profile); every hook that uses the profile checks that one is selected. `STATE.TXT` is read either way.
 
 ## Menu
 - Lock (key bitmap 0x41600020, byte 1 bit 6) held 1.5 s. While the menu is open ten UI tasks are
@@ -94,6 +96,19 @@
   edge-enhancement set.
 - The `bl` at 0x4057E6CC goes to `pk_wrap`, which returns 0 while bit 9 of get_tim's millisecond count
   (low word 0x41211C58) is set: about 0.5 s on, 0.5 s off. Movie Live View blinks as well.
+
+## ISO 50
+- ISO step table 0x40CC3E28 (index 1 = 50, 2 = 64, 3 = 70, 4 = 80, 5 = 100). Two getters return the
+  lowest index as `mov r0,#5`; both become `mov r0,#1`:
+  - 0x40623B68: the range of StartMode, the control panel (0x4072C5A4/0x4072CA28) and two more screens
+    (0x4074B278, 0x40791AE4);
+  - 0x40623B60 (end of 0x40623B3C): the exposure program's ISO range, stored as Sv at [r6,#0x60] by
+    0x403D38D8 (max at [r6,#0x5E]). This one clamps the ISO button + dial; it is recomputed hundreds
+    of times a minute, so the late patch takes effect at once (patching 0x40623B68 alone left 100).
+- Emulator: M and P with the ISO button + rear dial go to 50 and stop there; a saved 50 survives a
+  power cycle (shown before the patches are in). ISO button + green still gives AUTO, and Auto ISO
+  keeps its own minimum (100 seen in Live View). The Mark I emulator cannot finish a capture, so the
+  EXIF ISO was not checked there.
 
 ## Card builder
 `docs/index.html` is made by `tools/mkbuilder.py` (run by build.py) from `tools/builder.html` and the

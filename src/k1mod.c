@@ -227,7 +227,7 @@ int k1lens(int argc, char **argv)
     int n;
     if (!buf) { say("4", "LENSES_NO_MEMORY", "1"); return -1; }
     n = fw_readfile(argc > 1 ? argv[1] : "C:\\K1\\LENSES.TXT", buf, 0x1030);
-    if (n <= 0) { say("4", "LENSES_NOT_FOUND", "1"); return -2; }
+    if (n <= 0) { say("4", "LENSES_NOT_FOUND", "1"); load_state(); return -2; }   /* the patches install anyway */
     load_lenses(buf);       /* the buffer is left allocated (small, once per power-on) */
     load_state();
     num(nlens, msg + 7);
@@ -1855,7 +1855,7 @@ static u32 pk_wrap(u32 a, u32 b, u32 c, u32 d)
     return r;
 }
 static u8 inst_step;
-#define NINST 25
+#define NINST 27
 static const char *install_step(u32 n)
 {
     switch (n) {
@@ -1887,6 +1887,8 @@ static const char *install_step(u32 n)
     case 22: return patch_word(0x4069994C, 0x0A00004Eu, 0xE320F000u);  /* AF-point button: MF refusal -> nop */
     case 23: return patch_word(0x40699804, 0x0A00001Cu, 0x0A00000Eu);  /* magnifier: MF -> the AF "Select" path */
     case 24: return bl_patch(0x4057E6CC, 0x40628F50u, (u32)&pk_wrap);   /* focus peaking: blink */
+    case 25: return patch_word(0x40623B68, 0xE3A00005u, 0xE3A00001u);   /* lowest ISO index 5 (100) -> 1 (50) */
+    case 26: return patch_word(0x40623B60, 0xE3A00005u, 0xE3A00001u);   /* ... and the exposure program's ISO floor */
     }
     return 0;
 }
@@ -1905,7 +1907,7 @@ int k1poll(int argc, char **argv)
         u32 i;
         for (i = 0; i < 10; i++) { if (polls >= 20) cal_step(); fw_dly_tsk(10); }   /* calibration needs no patches */
         if (polls >= 20 && GUI_MODE != 281 && GUI_MODE != 0 && !PWR_OFF && K_HOT) goto hot;   /* menu before the patches */
-        if (polls < INSTALL_POLLS || !nlens || GUI_MODE == 281 || GUI_MODE == 0) return 0;
+        if (polls < INSTALL_POLLS || GUI_MODE == 281 || GUI_MODE == 0) return 0;
         e = install_step(inst_step);
         if (e) { msg = e; hooks_on = 1; return 0; }
         if (++inst_step >= NINST) { hooks_on = 1; set_sr_focal(); }
