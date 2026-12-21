@@ -9,6 +9,21 @@ Sister project of [pentax-k3-mod](https://github.com/savoche/pentax-k3-mod) and
 > **Use at your own risk.** Tested on one K-1 body, nothing more. This repository contains no
 > Ricoh firmware.
 
+## What it looks like
+
+The mod's own menu on the rear screen (hold **Lock** for 1.5 s). Screenshots from the emulator; the
+calibration result and lens values are example data.
+
+| | |
+|---|---|
+| <img src="docs/images/menu_1_lens.png" width="360" alt="Lens tab"> | <img src="docs/images/menu_2_shooting.png" width="360" alt="Shooting tab"> |
+| Lens profile for manual lenses | Av exposure, focus zoom, focus peaking, lowest ISO |
+| <img src="docs/images/menu_3_af_adjust.png" width="360" alt="AF adjust tab"> | <img src="docs/images/menu_3b_saved_lenses.png" width="360" alt="Saved lenses list"> |
+| AF fine-adjustment calibration | The camera's saved per-lens AF adjustments |
+
+To try it: open the [card builder](https://savoche.github.io/pentax-k1-mod/), drop Ricoh's K-1 2.51
+firmware download on it and follow the steps in the zip (see *Install* below).
+
 ## Features
 
 | Feature | What it does | Status |
