@@ -106,7 +106,7 @@ reader, or a card without the script folder.
 `K1\MENU.BIN` and `K1\MENU2.BIN` are built from `src/` with `python3 build.py` (needs clang, ld.lld and the LLVM
 binutils). It holds only this project's code; the addresses it uses are those of firmware 2.51.
 
-How it works and the firmware addresses: [docs/details.md](docs/details.md).
+How it works and the firmware addresses: [docs/details.md](docs/details.md). How the code is loaded and patched in via script mode: [docs/script-mode.md](docs/script-mode.md).
 
 ## License
 
