@@ -264,12 +264,17 @@ static u8 av_mode;    /* Av exposure: 0 off, 1 on (lens stops down at release, l
 static u8 et_on;      /* Live View ETTR: 0 off, 1 on; saved as "E1" */
 static u8 et_xsel;    /* ETTR brightening limit in EV, 1..5 (0 = not set: 2); saved as "X2" */
 static int et_bmax(void) { return 256 * (et_xsel >= 1 && et_xsel <= 5 ? et_xsel : 2); }
+static u8 et_dsel;    /* ETTR darkening limit in EV, 1..6 (0 = not set: 4); saved as "D4" */
+static u8 et_msel;    /* ETTR safety margin below raw clipping in 0.1 EV, 1..10 (0 = not set: 5); saved as "M5" */
+static int et_bmin(void) { return -256 * (et_dsel >= 1 && et_dsel <= 6 ? et_dsel : 4); }
+static int et_mtenth(void) { return et_msel >= 1 && et_msel <= 10 ? et_msel : 5; }
+static int et_target(void) { return 3425 - (et_mtenth() * 256 + 5) / 10; }   /* raw clip ~ grid 3425 (body H29) */
 static u8 state_dirty;
 static u16 dirty_at;
 
 static void save_state(void)
 {
-    char line[64];
+    char line[96];
     const char *op[4] = { "MED_fopen", STATE_FILE, "w", 0 };
     const char *pu[3] = { "MED_fputs", line, 0 };
     const char *cl[2] = { "MED_fclose", 0 };
@@ -284,7 +289,9 @@ static void save_state(void)
     for (k = 0; n[k] && i < 54; k++) line[i++] = n[k];
     line[i++] = '\n'; line[i++] = 'E'; line[i++] = (char)('0' + et_on);   /* second line: 0.8.6 ignores it */
     line[i++] = ' '; line[i++] = 'X'; line[i++] = (char)('0' + et_bmax() / 256);
-    while (i < 60) line[i++] = ' ';   /* "w" doesn't truncate: overwrite what an older, longer line left */
+    line[i++] = ' '; line[i++] = 'D'; line[i++] = (char)('0' - et_bmin() / 256);
+    line[i++] = ' '; line[i++] = 'M'; i += num((u32)et_mtenth(), line + i);
+    while (i < 72) line[i++] = ' ';   /* "w" doesn't truncate: overwrite what an older, longer line left */
     line[i] = 0;
     if (fw_med_fopen(3, op) != 0) return;
     fw_med_fputs(2, pu);
@@ -295,7 +302,7 @@ static void mark_dirty(u16 now) { state_dirty = 1; dirty_at = now; }
 
 static void load_state(void)   /* after load_lenses */
 {
-    char b[0x40 + 0x30];
+    char b[0x60 + 0x30];                           /* 0.8.6 reads 0x40: the first line only */
     u32 f = 0, i, fl = 0;
     char *p = b, *nm, *q;
     if (fw_readfile(STATE_FILE, b, sizeof(b)) <= 0) return;
@@ -314,7 +321,9 @@ static void load_state(void)   /* after load_lenses */
     q = p;                                          /* second line: E<on> X<max EV> */
     while (*q == '\r' || *q == '\n') q++;
     if (q[0] == 'E' && (q[1] == '0' || q[1] == '1')) { et_on = q[1] == '1'; q += 2; while (*q == ' ') q++; }
-    if (q[0] == 'X' && q[1] >= '1' && q[1] <= '5') et_xsel = (u8)(q[1] - '0');
+    if (q[0] == 'X' && q[1] >= '1' && q[1] <= '5') { et_xsel = (u8)(q[1] - '0'); q += 2; while (*q == ' ') q++; }
+    if (q[0] == 'D' && q[1] >= '1' && q[1] <= '6') { et_dsel = (u8)(q[1] - '0'); q += 2; while (*q == ' ') q++; }
+    if (q[0] == 'M' && is_digit(q[1])) { u32 v = (u32)(q[1] - '0'); if (is_digit(q[2])) v = v * 10 + (u32)(q[2] - '0'); if (v >= 1 && v <= 10) et_msel = (u8)v; }
     *p = 0;
     while (p > nm && p[-1] == ' ') *--p = 0;
     for (i = 0; *nm && i < nlens; i++)
@@ -743,11 +752,17 @@ static const char *iso_apply(void)
     return e;
 }
 
+enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_ETTR, IT_ETD, IT_ETN, IT_ETX, IT_ETS, IT_ETDN, IT_ETMG, IT_NONE };
+static u8 es_on;      /* menu: the ETTR settings page is open */
+static u8 tab, row;
 static void et_reset(void);
 static void change(int d)
 {
     if (sel == 13) {   /* IT_ETTR */ et_on = !et_on; et_reset(); mark_dirty(polls); return; }
-    if (sel == 16) {   /* IT_ETX: 1..5 EV */ int x = et_bmax() / 256 + (d > 0 ? 1 : -1); et_xsel = (u8)(x < 1 ? 5 : x > 5 ? 1 : x); mark_dirty(polls); return; }
+    if (sel == IT_ETX) { int x = et_bmax() / 256 + (d > 0 ? 1 : -1); et_xsel = (u8)(x < 1 ? 5 : x > 5 ? 1 : x); mark_dirty(polls); return; }
+    if (sel == IT_ETDN) { int x = -et_bmin() / 256 + (d > 0 ? 1 : -1); et_dsel = (u8)(x < 1 ? 6 : x > 6 ? 1 : x); mark_dirty(polls); return; }
+    if (sel == IT_ETMG) { int x = et_mtenth() + (d > 0 ? 1 : -1); et_msel = (u8)(x < 1 ? 10 : x > 10 ? 1 : x); mark_dirty(polls); return; }
+    if (sel == IT_ETS) { if (d > 0) { es_on = 1; row = 0; } return; }
     if (sel == 12) { iso_min = (u8)((iso_min + 3 + (d > 0 ? 2 : 1)) % 3);   /* left: lower (100 > 80 > 50), right: higher */ mark_dirty(polls); if (hooks_on) { const char *e = iso_apply(); if (e) msg = e; } return; }
     if (sel >= 5) { if (sel == 5) cal_toggle(); else if (sel == 7) cal_wr_press(); else if (sel == 11 && d > 0) ll_open();   /* IT_LL */ return; }   /* 8..10: config rows, read only */
     mark_dirty(polls);
@@ -1313,12 +1328,11 @@ static void ll_move(int d)
 }
 
 /* menu model: tabs of items; an item is an id handled by change() / item_value() */
-enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_ETTR, IT_ETD, IT_ETN, IT_ETX, IT_NONE };
 static const char *const tab_name[4] = { "lens", "shooting", "af adjust", "config" };
-static const u8 tab_items[4][7] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_ISO, IT_ETTR, IT_ETX, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_ETD, IT_ETN, IT_NONE } };
-static const char *const item_name[17] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "ETTR max" };
+static const u8 tab_items[4][7] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_ISO, IT_ETTR, IT_ETS, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_ETD, IT_ETN, IT_NONE } };
+static const char *const item_name[20] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "max brighten", "ETTR settings", "max darken", "safety margin" };
 #define KEYS_HELP "Hold Lock 1.5 s to open. Front dial: tab. Up/down: item. Rear dial or left/right: value. OK: run/confirm. Half-press, MENU, INFO or Lock close."
-static const char *const item_help[17] = {
+static const char *const item_help[20] = {
     "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
     "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
@@ -1330,13 +1344,17 @@ static const char *const item_help[17] = {
     KEYS_HELP, KEYS_HELP, KEYS_HELP,
     "The camera's AF Fine Adjustment values per lens (Apply One, up to 20). OK or right: open the list, to change or delete the value of any lens in it.",
     "Lowest ISO the dial offers. 80 is the sensor's real floor (a little more highlight room). 50, 64, 70 add exposure without lower gain: like ISO 80 shot brighter, less highlight room. Auto ISO stays at 100+.",
-    "Live View (stills and movie), P/Sv/Tv/Av/TAv: exposes to the right - the brightest part just below clipping, up to ETTR max brighter or 4 EV darker than normal metering. Exposure compensation adds on top. LV shows ETTR and the shift.",
+    "Live View (stills and movie), P/Sv/Tv/Av/TAv: exposes to the right - the brightest part just below clipping, within the limits on the ETTR settings page (OK or right on the next row). Exposure compensation adds on top. LV shows ETTR and the shift.",
     "ETTR test values: shift (1/256 EV, + = brighter), grid max, cells at the max, learned grid ceiling.",
     "ETTR test counters: LV metering calls (A), second metering calls (B), clipping steps (s).",
-    "How much brighter than normal metering ETTR may go: +1 to +5 EV. Darker: always down to -4 EV." };
+    "How much brighter than normal metering ETTR may go: +1 to +5 EV.",
+    "OK or right: ETTR on/off, max brighten, max darken and safety margin. MENU, INFO or Lock: back.",
+    "How much darker than normal metering ETTR may go for highlights: -1 to -6 EV. Brighter highlights clip.",
+    "Distance kept below raw clipping (0.1 to 1.0 EV). Light sources smaller than a metering cell (lamps, reflections) still clip." };
 #define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -20: delete. OK twice: write. MENU, INFO, Lock: back; half-press: close."
-static u8 tab, row;
-static u32 nrows(void) { u32 n = 0; while (n < 6 && tab_items[tab][n] != IT_NONE) n++; return n; }
+static const u8 es_items[5] = { IT_ETTR, IT_ETX, IT_ETDN, IT_ETMG, IT_NONE };
+static const u8 *cur_items(void) { return es_on ? es_items : tab_items[tab]; }
+static u32 nrows(void) { const u8 *it = cur_items(); u32 n = 0; while (n < 6 && it[n] != IT_NONE) n++; return n; }
 static u32 steps10(int u, char *o, int sign)   /* units (2 per step) -> "+0.5" ("0.1" without sign) */
 {
     u32 i = 0, a = (u32)(u < 0 ? -u : u), t = a * 5;
@@ -1406,6 +1424,9 @@ static void item_value(u32 id, char *t)
     case IT_PK: { const char *v = pk_steady ? "steady" : "blink"; while (v[i]) { t[i] = v[i]; i++; } } break;
     case IT_ETTR: { const char *v = et_on ? "on" : "off"; while (v[i]) { t[i] = v[i]; i++; } } break;
     case IT_ETX: i = (u32)snum(et_bmax() / 256, t); t[i++] = ' '; t[i++] = 'E'; t[i++] = 'V'; break;
+    case IT_ETDN: i = (u32)snum(et_bmin() / 256, t); t[i++] = ' '; t[i++] = 'E'; t[i++] = 'V'; break;
+    case IT_ETMG: { u32 m = (u32)et_mtenth(); t[i++] = (char)('0' + m / 10); t[i++] = '.'; t[i++] = (char)('0' + m % 10); t[i++] = ' '; t[i++] = 'E'; t[i++] = 'V'; } break;
+    case IT_ETS: t[i++] = '>'; break;
     case IT_ETD:
         t[i++] = 'b'; i += (u32)snum(et_b, t + i); t[i++] = ' '; t[i++] = 'm'; t[i++] = 'x'; i += num(et_mx, t + i);
         t[i++] = ' '; t[i++] = 'c'; i += num(et_c, t + i); t[i++] = ' '; t[i++] = 'C'; i += num((u32)et_ceil, t + i);
@@ -1494,7 +1515,7 @@ static void gfx_draw(void)
     frame(24, 104, SCR_W - 48, 250, C_DIM);
     if (ll_on) { ll_draw(); gfx_show(); return; }
     for (i = 0; i < n; i++) {
-        u32 id = tab_items[tab][i];
+        u32 id = cur_items()[i];
         int y = 116 + (int)i * 40, sel_ = i == row;
         if (sel_) rect(32, y - 4, SCR_W - 64, 36, C_ACC);
         t[0] = '0'; t[1] = (char)('1' + i); t[2] = 0;
@@ -1506,7 +1527,7 @@ static void gfx_draw(void)
     /* help */
     rect(24, 364, SCR_W - 48, 1, C_DIM);
     if (msg) text(1, 24, 374, msg, C_ACC, SCR_W - 24);
-    else if (n) text_wrap(24, 374, SCR_W - 48, item_help[tab_items[tab][row]], C_TEXT, 4);
+    else if (n) text_wrap(24, 374, SCR_W - 48, item_help[cur_items()[row]], C_TEXT, 4);
     else text_wrap(24, 374, SCR_W - 48, KEYS_HELP, C_TEXT, 4);
     gfx_show();
 }
@@ -1583,19 +1604,20 @@ static void run_menu(void)
             gfx_draw();
             continue;
         }
+        if (gfx_ok && es_on && (e & 0x10) && !K_HALF) { es_on = 0; row = 5; gfx_draw(); continue; }   /* ETTR page: back to the shooting tab */
         if (e & 0x10) break;
         if ((e & 0x20) && !rd) {           /* OK: runs an action row; on a value row it confirms and closes */
-            u32 it = gfx_ok && nrows() ? tab_items[tab][row] : IT_NONE;
-            if (it == IT_CAL || it == IT_SET || it == IT_LL) e |= 0x08; else break;
+            u32 it = gfx_ok && nrows() ? cur_items()[row] : IT_NONE;
+            if (it == IT_CAL || it == IT_SET || it == IT_LL || it == IT_ETS) e |= 0x08; else break;
         }
         if (gfx_ok) {                      /* front dial: tab, up/down: item, rear dial or left/right: value */
             u32 n = nrows();
-            if (fd) { tab = (u8)((tab + 4 + (fd > 0 ? 1 : 3)) % 4); row = 0; gfx_draw(); }
+            if (fd) { es_on = 0; tab = (u8)((tab + 4 + (fd > 0 ? 1 : 3)) % 4); row = 0; gfx_draw(); }
             else if ((e & 0x01) && n) { row = row ? row - 1 : (u8)(n - 1); gfx_draw(); }
             else if ((e & 0x02) && n) { row = (u8)(row + 1 < n ? row + 1 : 0); gfx_draw(); }
             else if (((e & 0x0C) || rd) && n) {
                 if (!rd) rd = (e & 0x08) ? 1 : -1;
-                sel = tab_items[tab][row];
+                sel = cur_items()[row];
                 { u8 was = cal_run; change(rd); if (!was && cal_run) break; }   /* calibration started: close the menu */
                 gfx_draw();
             } else if (OSD1_SA != (u32)fb) gfx_show();   /* something put the camera's screen back */
@@ -1610,7 +1632,7 @@ static void run_menu(void)
             draw();
         }
     }
-    ll_on = 0;
+    ll_on = 0; es_on = 0;
     if (state_dirty) save_state();
     if (hooks_on && cur_lens >= 0) { const char *e = exif_hook_install(); if (!e) e = lensmodel_install(); if (e) { msg = e; if (gfx_ok) gfx_draw(); else draw(); fw_dly_tsk(2000); } }
     while (!PWR_OFF && (K_UP || K_DOWN || K_LEFT || K_RIGHT || K_INFO || K_MENU || K_LOCK || K_OK || K_HALF)) fw_dly_tsk(10);
@@ -2052,7 +2074,7 @@ static u32 pk_wrap(u32 a, u32 b, u32 c, u32 d)
  * 256 per EV) and stores it at ae+0xC40 (HETA 0x40238F8C, once per LV AE cycle; HETB 0x40239524,
  * second metering path); the camera then drives err = z - m (z = ae+0xC44: 2355 at 0 EV, +256 per EV
  * of compensation) to zero. We store m - b instead: the camera's own AE then settles b brighter.
- * b is chosen so the grid's brightest cell would sit at ET_T (raw clip is at grid ~3425, body H29):
+ * b is chosen so the grid's brightest cell would sit at the target, raw clip minus the margin (raw clip is at grid ~3425, body H29):
  * h = max - m does not depend on the exposure, so b = T - Z0 - h, rate- and hysteresis-limited.
  * The grid itself saturates at a varying level (3221 seen): >= 5 cells at the max, or a max that stops
  * following m, count as clipped: b steps down 1/3 EV (then waits ET_COOL cycles), the max is learned
@@ -2060,11 +2082,9 @@ static u32 pk_wrap(u32 a, u32 b, u32 c, u32 d)
  * No card writes here (a DNG was lost when a log was written during a save). */
 #define AE_VT      0x40D79FC8u
 #define ET_Z0      2355
-#define ET_T       3300
 #define ET_CEIL0   3425
 #define ET_SATLO   3100
 #define ET_SATC    5
-#define ET_BMIN    (-1024)
 #define ET_HYST    20
 #define ET_UP      16
 #define ET_DN      32
@@ -2084,7 +2104,7 @@ static int et_dial_ok(void)   /* mode dial: P 1, Sv 5, Av 6, Tv 7, TAv 14 (not M
 }
 __attribute__((noinline, used)) static void et_step(int m, int mx, int c, int comp)
 {
-    int h = mx - m, t, bt, hi, d, bmax = et_bmax();
+    int h = mx - m, t, bt, hi, d, bmax = et_bmax(), bmin = et_bmin(), tg = et_target();
     int sat = comp <= 0 && mx >= ET_SATLO && c >= ET_SATC;
     if (mx >= ET_SATLO) {                  /* the max stops following m: at the grid's ceiling */
         if (!et_ref) { et_ref = 1; et_rm = m; et_rmx = mx; }
@@ -2096,7 +2116,7 @@ __attribute__((noinline, used)) static void et_step(int m, int mx, int c, int co
         if (mx < et_ceil) et_ceil = (s16)mx;
         if (!et_cool) {
             int b = (et_b < et_cap ? et_b : et_cap) - ET_SAT;
-            if (b < ET_BMIN) b = ET_BMIN;
+            if (b < bmin) b = bmin;
             et_b = et_cap = (s16)b;
             et_cool = ET_COOL;
             et_nsat++;
@@ -2104,14 +2124,14 @@ __attribute__((noinline, used)) static void et_step(int m, int mx, int c, int co
         return;
     }
     if (et_cap < bmax && mx < et_ceil - 64) et_cap = (s16)bmax;   /* clearly below clipping again */
-    t = et_ceil - 40 < ET_T ? et_ceil - 40 : ET_T;
+    t = et_ceil - 40 < tg ? et_ceil - 40 : tg;
     bt = t - ET_Z0 - h;
     hi = et_cap < bmax ? et_cap : bmax;                          /* the limit may have been lowered */
     if (mx >= et_ceil - 16 && et_b < hi) hi = et_b;               /* at the ceiling: never brighter */
     if (bt > hi) bt = hi;
-    if (bt < ET_BMIN) bt = ET_BMIN;
+    if (bt < bmin) bt = bmin;
     d = bt - et_b;
-    if (d <= ET_HYST && d >= -ET_HYST && bt != hi && bt != ET_BMIN) return;   /* limits are reached exactly */
+    if (d <= ET_HYST && d >= -ET_HYST && bt != hi && bt != bmin) return;   /* limits are reached exactly */
     if (d > ET_UP) d = ET_UP;
     if (d < -ET_DN) d = -ET_DN;
     et_b = (s16)(et_b + d);
