@@ -1877,7 +1877,7 @@ static u32 pk_wrap(u32 a, u32 b, u32 c, u32 d)
     return r;
 }
 static u8 inst_step;
-#define NINST 26
+#define NINST 27
 static const char *install_step(u32 n)
 {
     switch (n) {
@@ -1910,6 +1910,9 @@ static const char *install_step(u32 n)
     case 23: return patch_word(0x40699804, 0x0A00001Cu, 0x0A00000Eu);  /* magnifier: MF -> the AF "Select" path */
     case 24: return bl_patch(0x4057E6CC, 0x40628F50u, (u32)&pk_wrap);   /* focus peaking: blink */
     case 25: return iso_apply();                                         /* lowest ISO (menu: 100 / 80 / 50) */
+    /* USB: while a script runs, the USB task's sub-order 5 skips the Idle cable check (b at 0x406A7AA0),
+     * so a cable plugged in never switched to USB mode; the nop lets it fall into that check */
+    case 26: return patch_word(0x406A7AA0, 0xEA00003Fu, 0xE1A00000u);
     }
     return 0;
 }

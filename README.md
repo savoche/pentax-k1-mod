@@ -98,8 +98,8 @@ By hand:
 The mod writes `K1\STATE.TXT` (chosen lens, aperture, Av exposure, focus zoom and peaking settings). To stop using the mod,
 remove the `script` folder from the card (or switch script mode off).
 
-**Known issue:** USB to a computer does not work while `script\startup.ttl` is on the card. Use a card
-reader, or a card without the script folder.
+**USB:** with a running script the camera never noticed a USB cable; the mod fixes that once its patches are
+installed (~15 s after switching on). A cable plugged in before that has to be plugged in again.
 
 ## Build
 
