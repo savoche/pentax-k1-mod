@@ -1878,7 +1878,7 @@ static u32 pk_wrap(u32 a, u32 b, u32 c, u32 d)
 }
 static u8 inst_step;
 #define NINST 27
-static const char *install_step(u32 n)
+static const char *install_step_tab(u32 n)
 {
     switch (n) {
     case 0:  return patch_word(EXIF_SETENTRY_VT, 0x40460F80u, (u32)&exif_setentry_hook);
@@ -1916,6 +1916,9 @@ static const char *install_step(u32 n)
     }
     return 0;
 }
+/* install order: lowest ISO and USB first (wanted right away, independent of the rest), then the others */
+static const u8 inst_order[NINST] = { 25, 26, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 };
+static const char *install_step(u32 n) { return n < NINST ? install_step_tab(inst_order[n]) : 0; }
 
 static u16 warn_until;
 int k1poll(int argc, char **argv)
