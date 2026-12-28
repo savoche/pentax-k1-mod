@@ -1329,7 +1329,7 @@ static void ll_move(int d)
 
 /* menu model: tabs of items; an item is an id handled by change() / item_value() */
 static const char *const tab_name[4] = { "lens", "shooting", "af adjust", "config" };
-static const u8 tab_items[4][7] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_ISO, IT_ETTR, IT_ETS, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_ETD, IT_ETN, IT_NONE } };
+static const u8 tab_items[4][7] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_ISO, IT_ETTR, IT_ETS, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_NONE } };
 static const char *const item_name[20] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "max brighten", "ETTR settings", "max darken", "safety margin" };
 #define KEYS_HELP "Hold Lock 1.5 s to open. Front dial: tab. Up/down: item. Rear dial or left/right: value. OK: run/confirm. Half-press, MENU, INFO or Lock close."
 static const char *const item_help[20] = {
@@ -1412,13 +1412,6 @@ static void item_value(u32 id, char *t)
             v = " s "; while (*v) t[i++] = *v++; i += num(inst_step, t + i);
         }
         if (inst_err) { i += num(inst_step, t + i); t[i++] = ' '; v = inst_err; while (*v && i < 38) t[i++] = *v++; }
-        else if (hooks_on) {
-            v = "  mf "; while (*v) t[i++] = *v++;
-            i += num(mf_closes > 999 ? 999 : mf_closes, t + i); t[i++] = '/';
-            i += num(mf_redo > 999 ? 999 : mf_redo, t + i);
-            v = " sa "; while (*v) t[i++] = *v++;
-            i += num(sa_held > 9999 ? 9999 : sa_held, t + i);
-        }
     } break;
     case IT_LL: { u32 s1 = *(volatile u32 *)0x4126F8C8u, c = s1 >= 0x41200000u && s1 < 0x48000000u && !(s1 & 3) ? *(volatile u16 *)(s1 + 0x618) : 0; i = num(c > 20 ? 20 : c, t); t[i++] = ' '; t[i++] = '>'; } break;
     case IT_PK: { const char *v = pk_steady ? "steady" : "blink"; while (v[i]) { t[i] = v[i]; i++; } } break;
