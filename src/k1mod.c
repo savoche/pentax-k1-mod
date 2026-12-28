@@ -530,6 +530,12 @@ static const char *lensmodel_install(void)
     return 0;
 }
 
+/* JPEG: ExifJpegExifEntryDataSetter's SetEntry (0x404208C8, vtable word 0x40D8DC94) handles a few
+ * tags itself and calls the base SetEntry 0x40460F80 directly (bl at 0x404208D8), not through the
+ * vtable word we wrap; that bl goes to exif_setentry_hook too (FNumber, LensModel text, ExposureTime).
+ * A non-zero return (our 0xA434) makes it return "handled", as for the base. */
+#define JPEG_SETENTRY_BL 0x404208D8u
+static const char *jpeg_setentry_install(void) { return bl_patch(JPEG_SETENTRY_BL, 0x40460F80u, (u32)&exif_setentry_hook); }
 static const char *exif_hook_install(void)
 {
     u32 cur = *(volatile u32 *)EXIF_SETENTRY_VT, mine = (u32)&exif_setentry_hook;
@@ -537,6 +543,7 @@ static const char *exif_hook_install(void)
     if (cur != mine) e = patch_word(EXIF_SETENTRY_VT, 0x40460F80u, mine);
     if (!e && *(volatile u32 *)MN_SETENTRY_VT != (u32)&mn_setentry_hook)
         e = patch_word(MN_SETENTRY_VT, 0x404DB040u, (u32)&mn_setentry_hook);
+    if (!e) e = jpeg_setentry_install();
     return e;
 }
 
@@ -1999,7 +2006,7 @@ static u32 pk_wrap(u32 a, u32 b, u32 c, u32 d)
     if (r && !pk_steady && (*(volatile u32 *)0x41211C58u & 0x200)) return 0;
     return r;
 }
-#define NINST 31
+#define NINST 32
 static const char *install_step_tab(u32 n)
 {
     switch (n) {
@@ -2039,11 +2046,12 @@ static const char *install_step_tab(u32 n)
     case 28: return call_patch(0x405CB730, b_to(0x405CB730, 0x405525B4u), (u32)&sa_wrap, 0);   /* status screen flips */
     case 29: return call_patch(0x405CF45C, b_to(0x405CF45C, 0x405525B4u), (u32)&sa_wrap, 0);
     case 30: return bl_patch(0x404210FC, 0x405B7804u, (u32)&add_after_a40c);   /* LensModel in JPEGs */
+    case 31: return jpeg_setentry_install();                                  /* JPEG values: FNumber, LensModel */
     }
     return 0;
 }
 /* install order: lowest ISO and USB first (wanted right away, independent of the rest), then the others */
-static const u8 inst_order[NINST] = { 25, 26, 0, 1, 2, 3, 30, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29 };
+static const u8 inst_order[NINST] = { 25, 26, 0, 1, 31, 2, 3, 30, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29 };
 static const char *install_step(u32 n) { return n < NINST ? install_step_tab(inst_order[n]) : 0; }
 
 static u16 warn_until;
