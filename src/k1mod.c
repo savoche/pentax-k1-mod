@@ -752,7 +752,8 @@ static const char *iso_apply(void)
     return e;
 }
 
-enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_ETTR, IT_ETD, IT_ETN, IT_ETX, IT_ETS, IT_ETDN, IT_ETMG, IT_NONE };
+enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_ETTR, IT_ETD, IT_ETN, IT_ETX, IT_ETS, IT_ETDN, IT_ETMG, IT_DUMP, IT_NONE };
+static void dump_settings(void);
 static u8 es_on;      /* menu: the ETTR settings page is open */
 static u8 tab, row;
 static void et_reset(void);
@@ -763,6 +764,7 @@ static void change(int d)
     if (sel == IT_ETDN) { int x = -et_bmin() / 256 + (d > 0 ? -1 : 1); et_dsel = (u8)(x < 1 ? 6 : x > 6 ? 1 : x);   /* left: more negative */ mark_dirty(polls); return; }
     if (sel == IT_ETMG) { int x = et_mtenth() + (d > 0 ? 1 : -1); et_msel = (u8)(x < 1 ? 10 : x > 10 ? 1 : x); mark_dirty(polls); return; }
     if (sel == IT_ETS) { if (d > 0) { es_on = 1; row = 0; } return; }
+    if (sel == IT_DUMP) { if (d > 0) dump_settings(); return; }
     if (sel == 12) { iso_min = (u8)((iso_min + 3 + (d > 0 ? 2 : 1)) % 3);   /* left: lower (100 > 80 > 50), right: higher */ mark_dirty(polls); if (hooks_on) { const char *e = iso_apply(); if (e) msg = e; } return; }
     if (sel >= 5) { if (sel == 5) cal_toggle(); else if (sel == 7) cal_wr_press(); else if (sel == 11 && d > 0) ll_open();   /* IT_LL */ return; }   /* 8..10: config rows, read only */
     mark_dirty(polls);
@@ -1017,6 +1019,45 @@ static void cal_beep(u32 n)          /* the rear screen is usually dark in the v
 {
     u32 o = fw_aud_obj(fw_aud_get());
     while (n--) { fw_aud_play(o, 1); if (n) fw_dly_tsk(250); }
+}
+/* ---- settings dump (test, read only) ----
+ * The camera's whole settings block: 0x4698 bytes at S1+0x14 (size as in 0x4063B8C4 / 0x4063B95C).
+ * Ids < 0x1AE: byte block+0x7F6+bank*0x58A+id; ids >= 0x1AE: byte block+0x2D0+id-0x1AE (getter 0x4063DA90).
+ * One new file per dump, K1\SETDUMP1..9.TXT, 64 bytes per line. */
+#define SET_SIZE 0x4698u
+static char dump_msg[24];            /* menu value, empty = ">" */
+static u32 shot_ms;                  /* MS_NOW at the last capture seen, 0 = none */
+static u8 shot_seen;
+static void dump_say(const char *v) { u32 i = 0; while (v[i] && i < 23) { dump_msg[i] = v[i]; i++; } dump_msg[i] = 0; }
+static u32 hexn(u32 v, u32 n, char *o) { u32 i; for (i = 0; i < n; i++) o[i] = "0123456789ABCDEF"[(v >> (4 * (n - 1 - i))) & 15]; return n; }
+static void dump_settings(void)
+{
+    char name[] = "C:\\K1\\SETDUMP1.TXT", l[160], probe[0x40];
+    const char *op[4] = { "MED_fopen", name, "w", 0 };
+    const char *pu[3] = { "MED_fputs", l, 0 };
+    const char *cl[2] = { "MED_fclose", 0 };
+    u32 s1 = *(volatile u32 *)0x4126F8C8u, n, i, a;
+    const char *h = "# K1 settings block, bank ";
+    if (s1 < 0x41200000u || s1 >= 0x48000000u || (s1 & 3)) { dump_say("no settings object"); return; }
+    /* never while the camera may still write a picture (a DNG ended up empty that way) */
+    if (GUI_MODE == 281 || (shot_seen && MS_NOW - shot_ms < 15000)) { dump_say("wait 15 s after a shot"); return; }
+    for (n = 1; n <= 9; n++) { name[13] = (char)('0' + n); if (fw_readfile(name, probe, sizeof(probe)) <= 0) break; }
+    if (n > 9) { dump_say("9 files: delete some"); return; }
+    if (fw_med_fopen(3, op) != 0) { dump_say("card error"); return; }
+    for (i = 0; h[i]; i++) l[i] = h[i];
+    i += num(sr_slot(), l + i); l[i] = 0;
+    fw_med_fputs(2, pu);
+    for (a = 0; a < SET_SIZE; a += 64) {
+        u32 k;
+        i = hexn(a, 4, l); l[i++] = ' ';
+        for (k = 0; k < 64 && a + k < SET_SIZE; k++) i += hexn(*(volatile u8 *)(s1 + 0x14 + a + k), 2, l + i);
+        l[i] = 0;
+        fw_med_fputs(2, pu);
+    }
+    l[0] = '#'; l[1] = 'e'; l[2] = 'n'; l[3] = 'd'; l[4] = 0;
+    fw_med_fputs(2, pu);
+    fw_med_fclose(1, cl);
+    dump_say("saved SETDUMP"); dump_msg[13] = (char)('0' + n); dump_msg[14] = 0;
 }
 /* event log K1\AFCAL.TXT (appended): "t_ms event mode a b" */
 static void cal_log(const char *ev, int a, int b)
@@ -1329,10 +1370,10 @@ static void ll_move(int d)
 
 /* menu model: tabs of items; an item is an id handled by change() / item_value() */
 static const char *const tab_name[4] = { "lens", "shooting", "af adjust", "config" };
-static const u8 tab_items[4][7] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_ISO, IT_ETTR, IT_ETS, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_NONE } };
-static const char *const item_name[20] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "max brighten", "ETTR settings", "max darken", "safety margin" };
+static const u8 tab_items[4][7] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_ISO, IT_ETTR, IT_ETS, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_DUMP, IT_NONE } };
+static const char *const item_name[21] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "max brighten", "ETTR settings", "max darken", "safety margin", "dump settings" };
 #define KEYS_HELP "Hold Lock 1.5 s to open. Front dial: tab. Up/down: item. Rear dial or left/right: value. OK: run/confirm. Half-press, MENU, INFO or Lock close."
-static const char *const item_help[20] = {
+static const char *const item_help[21] = {
     "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
     "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
@@ -1350,7 +1391,8 @@ static const char *const item_help[20] = {
     "How much brighter than normal metering ETTR may go: +1 to +5 EV.",
     "OK or right: max brighten, max darken and safety margin. MENU, INFO or Lock: back.",
     "How much darker than normal metering ETTR may go for highlights: -1 to -6 EV. Brighter highlights clip.",
-    "Distance kept below raw clipping (0.1 to 1.0 EV). Light sources smaller than a metering cell (lamps, reflections) still clip." };
+    "Distance kept below raw clipping (0.1 to 1.0 EV). Light sources smaller than a metering cell (lamps, reflections) still clip.",
+    "Test: OK writes all camera settings (read only) to K1\\SETDUMP1.TXT, then 2, 3 ... Wait 15 s after a picture. The file may hold your copyright name and Wi-Fi password." };
 #define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -20: delete. OK twice: write. MENU, INFO, Lock: back; half-press: close."
 static const u8 es_items[4] = { IT_ETX, IT_ETDN, IT_ETMG, IT_NONE };
 static const u8 *cur_items(void) { return es_on ? es_items : tab_items[tab]; }
@@ -1420,6 +1462,7 @@ static void item_value(u32 id, char *t)
     case IT_ETDN: i = (u32)snum(et_bmin() / 256, t); t[i++] = ' '; t[i++] = 'E'; t[i++] = 'V'; break;
     case IT_ETMG: { u32 m = (u32)et_mtenth(); t[i++] = (char)('0' + m / 10); t[i++] = '.'; t[i++] = (char)('0' + m % 10); t[i++] = ' '; t[i++] = 'E'; t[i++] = 'V'; } break;
     case IT_ETS: t[i++] = '>'; break;
+    case IT_DUMP: { const char *v = dump_msg[0] ? dump_msg : ">"; while (v[i]) { t[i] = v[i]; i++; } } break;
     case IT_ETD:
         t[i++] = 'b'; i += (u32)snum(et_b, t + i); t[i++] = ' '; t[i++] = 'm'; t[i++] = 'x'; i += num(et_mx, t + i);
         t[i++] = ' '; t[i++] = 'c'; i += num(et_c, t + i); t[i++] = ' '; t[i++] = 'C'; i += num((u32)et_ceil, t + i);
@@ -1601,7 +1644,7 @@ static void run_menu(void)
         if (e & 0x10) break;
         if ((e & 0x20) && !rd) {           /* OK: runs an action row; on a value row it confirms and closes */
             u32 it = gfx_ok && nrows() ? cur_items()[row] : IT_NONE;
-            if (it == IT_CAL || it == IT_SET || it == IT_LL || it == IT_ETS) e |= 0x08; else break;
+            if (it == IT_CAL || it == IT_SET || it == IT_LL || it == IT_ETS || it == IT_DUMP) e |= 0x08; else break;
         }
         if (gfx_ok) {                      /* front dial: tab, up/down: item, rear dial or left/right: value */
             u32 n = nrows();
@@ -2287,6 +2330,7 @@ int k1poll(int argc, char **argv)
     (void)argc; (void)argv;
     polls++;
     if (!(polls & 31)) cal_refresh();
+    if (GUI_MODE == 281) { shot_ms = MS_NOW; shot_seen = 1; }
     if (state_dirty && (u16)(polls - dirty_at) >= 30) save_state();   /* ~3 s after the last change */
     if (!hooks_on) {
         last_gui = GUI_MODE;
