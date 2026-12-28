@@ -1025,39 +1025,61 @@ static void cal_beep(u32 n)          /* the rear screen is usually dark in the v
  * Ids < 0x1AE: byte block+0x7F6+bank*0x58A+id; ids >= 0x1AE: byte block+0x2D0+id-0x1AE (getter 0x4063DA90).
  * One new file per dump, K1\SETDUMP1..9.TXT, 64 bytes per line. */
 #define SET_SIZE 0x4698u
+static u16 ready_until;              /* line 4 is cleared at this poll */
 static char dump_msg[24];            /* menu value, empty = ">" */
 static u32 shot_ms;                  /* MS_NOW at the last capture seen, 0 = none */
 static u8 shot_seen;
 static void dump_say(const char *v) { u32 i = 0; while (v[i] && i < 23) { dump_msg[i] = v[i]; i++; } dump_msg[i] = 0; }
 static u32 hexn(u32 v, u32 n, char *o) { u32 i; for (i = 0; i < n; i++) o[i] = "0123456789ABCDEF"[(v >> (4 * (n - 1 - i))) & 15]; return n; }
-static void dump_settings(void)
+/* S1 froze after the dump: it wrote 285 small lines from inside the menu, with the camera's GUI tasks
+ * paused. Now OK only asks for it; the menu closes, and k1poll writes ~2 s later with every task running,
+ * in ~40 blocks (MED_fputs takes < 0x400 bytes per call). Line 4 shows the stage. */
+static u8 dump_req;
+static u16 dump_at;
+static char dump_buf[0x3F0];
+static void dump_settings(void) { dump_req = 1; dump_say("starting ..."); }
+static void dump_run(void)
 {
-    char name[] = "C:\\K1\\SETDUMP1.TXT", l[160], probe[0x40];
+    char name[] = "C:\\K1\\SETDUMP1.TXT", probe[0x40], *l = dump_buf;
     const char *op[4] = { "MED_fopen", name, "w", 0 };
-    const char *pu[3] = { "MED_fputs", l, 0 };
+    const char *pu[3] = { "MED_fputs", dump_buf, 0 };
     const char *cl[2] = { "MED_fclose", 0 };
-    u32 s1 = *(volatile u32 *)0x4126F8C8u, n, i, a;
+    u32 s1 = *(volatile u32 *)0x4126F8C8u, n, i, a, k, r;
     const char *h = "# K1 settings block, bank ";
     if (s1 < 0x41200000u || s1 >= 0x48000000u || (s1 & 3)) { dump_say("no settings object"); return; }
-    /* never while the camera may still write a picture (a DNG ended up empty that way) */
-    if (GUI_MODE == 281 || (shot_seen && MS_NOW - shot_ms < 15000)) { dump_say("wait 15 s after a shot"); return; }
     for (n = 1; n <= 9; n++) { name[13] = (char)('0' + n); if (fw_readfile(name, probe, sizeof(probe)) <= 0) break; }
     if (n > 9) { dump_say("9 files: delete some"); return; }
     if (fw_med_fopen(3, op) != 0) { dump_say("card error"); return; }
     for (i = 0; h[i]; i++) l[i] = h[i];
     i += num(sr_slot(), l + i); l[i] = 0;
     fw_med_fputs(2, pu);
-    for (a = 0; a < SET_SIZE; a += 64) {
-        u32 k;
-        i = hexn(a, 4, l); l[i++] = ' ';
-        for (k = 0; k < 64 && a + k < SET_SIZE; k++) i += hexn(*(volatile u8 *)(s1 + 0x14 + a + k), 2, l + i);
+    for (a = 0; a < SET_SIZE; ) {
+        for (i = 0, r = 0; r < 7 && a < SET_SIZE; r++, a += 64) {
+            if (r) l[i++] = '\n';
+            i += hexn(a, 4, l + i); l[i++] = ' ';
+            for (k = 0; k < 64 && a + k < SET_SIZE; k++) i += hexn(*(volatile u8 *)(s1 + 0x14 + a + k), 2, l + i);
+        }
         l[i] = 0;
         fw_med_fputs(2, pu);
+        fw_dly_tsk(20);
     }
     l[0] = '#'; l[1] = 'e'; l[2] = 'n'; l[3] = 'd'; l[4] = 0;
     fw_med_fputs(2, pu);
     fw_med_fclose(1, cl);
     dump_say("saved SETDUMP"); dump_msg[13] = (char)('0' + n); dump_msg[14] = 0;
+}
+static void dump_poll(void)          /* from k1poll, every camera task running */
+{
+    if (!dump_req || PWR_OFF) return;
+    if (dump_req == 1) { dump_req = 2; dump_at = (u16)(polls + 20); say("4", "DUMP: WAIT", "1"); return; }
+    if ((s16)(polls - dump_at) < 0) return;
+    /* never while the camera may still write a picture (a DNG ended up empty that way) */
+    if (GUI_MODE == 281 || (shot_seen && MS_NOW - shot_ms < 15000)) return;
+    dump_req = 0;
+    say("4", "DUMP: WRITING", "1");
+    dump_run();
+    say("4", dump_msg, "1");
+    ready_until = (u16)(polls + 50); if (!ready_until) ready_until = 1;
 }
 /* event log K1\AFCAL.TXT (appended): "t_ms event mode a b" */
 static void cal_log(const char *ev, int a, int b)
@@ -1392,7 +1414,7 @@ static const char *const item_help[21] = {
     "OK or right: max brighten, max darken and safety margin. MENU, INFO or Lock: back.",
     "How much darker than normal metering ETTR may go for highlights: -1 to -6 EV. Brighter highlights clip.",
     "Distance kept below raw clipping (0.1 to 1.0 EV). Light sources smaller than a metering cell (lamps, reflections) still clip.",
-    "Test: OK writes all camera settings (read only) to K1\\SETDUMP1.TXT, then 2, 3 ... Wait 15 s after a picture. The file may hold your copyright name and Wi-Fi password." };
+    "Test: OK writes all camera settings (read only) to K1\\SETDUMP1.TXT, then 2, 3 ... The menu closes; don't touch the camera until line 4 says saved. The file may hold your copyright name and Wi-Fi password." };
 #define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -20: delete. OK twice: write. MENU, INFO, Lock: back; half-press: close."
 static const u8 es_items[4] = { IT_ETX, IT_ETDN, IT_ETMG, IT_NONE };
 static const u8 *cur_items(void) { return es_on ? es_items : tab_items[tab]; }
@@ -1654,7 +1676,7 @@ static void run_menu(void)
             else if (((e & 0x0C) || rd) && n) {
                 if (!rd) rd = (e & 0x08) ? 1 : -1;
                 sel = cur_items()[row];
-                { u8 was = cal_run; change(rd); if (!was && cal_run) break; }   /* calibration started: close the menu */
+                { u8 was = cal_run; change(rd); if ((!was && cal_run) || dump_req) break; }   /* calibration or dump started: close the menu */
                 gfx_draw();
             } else if (OSD1_SA != (u32)fb) gfx_show();   /* something put the camera's screen back */
             continue;
@@ -2312,7 +2334,7 @@ static const char *install_step_tab(u32 n)
 static const u8 inst_order[NINST] = { 25, 26, 0, 1, 31, 2, 3, 30, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29, 32, 33 };
 static const char *install_step(u32 n) { return n < NINST ? install_step_tab(inst_order[n]) : 0; }
 
-static u16 warn_until, ready_until;
+static u16 warn_until;
 static void ready_msg(const char *e)    /* start-up: patches done (~3 s, line 4 like MENU_LOADED / LENSES) */
 {
     char b[40];
@@ -2331,6 +2353,7 @@ int k1poll(int argc, char **argv)
     polls++;
     if (!(polls & 31)) cal_refresh();
     if (GUI_MODE == 281) { shot_ms = MS_NOW; shot_seen = 1; }
+    dump_poll();
     if (state_dirty && (u16)(polls - dirty_at) >= 30) save_state();   /* ~3 s after the last change */
     if (!hooks_on) {
         last_gui = GUI_MODE;
