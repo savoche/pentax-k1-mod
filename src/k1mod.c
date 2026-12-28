@@ -14,6 +14,9 @@ static u8 iso_min;      /* lowest ISO: 0 = 100 (stock), 1 = 80 (real sensor floo
 static u8 iso_cur;      /* index the two ISO-floor sites hold now (5 = stock) */
 static u8 pk_steady;   /* focus peaking: 0 = blink (default), 1 = steady as stock; saved as "P1" */   /* focuszoom switched off in the menu (saved as "Z0") */
 static void tv_to_exif(u32 c, u32 *num, u32 *den, u32 *mn);
+static u16 mf_closes, mf_redo, sa_held;   /* test counters (patches row) */
+static u8 inst_step;
+static const char *inst_err;              /* install stopped at inst_step with this error */
 
 static void say(const char *line, const char *text, const char *colour)
 {
@@ -863,7 +866,6 @@ static void gfx_hide(void) { gfx_shown = 0; if (fb_old && OSD1_SA == (u32)fb) OS
  * 0x405CF45C. Those go through sa_wrap: while the menu is shown, an OSD1 plane-0 flip keeps our buffer
  * on screen and only remembers the camera's address, which gfx_hide() puts back when the menu closes. */
 #define fw_sa_set ((void (*)(u8 *, u32, u32))0x405525B4)
-static u16 sa_held;               /* shown on the patches row: "sa N" */
 static void sa_wrap(u8 *plane, u32 addr, u32 idx)
 {
     if (idx == 0 && gfx_shown && fb && (plane[4] << 14) + (plane[5] << 12) == 0x5000) {   /* 0x200C7000 = OSD1 */
@@ -1346,7 +1348,18 @@ static void item_value(u32 id, char *t)
         break;
     case IT_VER: { const char *v = "K-1 MOD " K1MOD_VERSION "  fw 2.51"; while (*v) t[i++] = *v++; } break;
     case IT_LP: i = num(nlens, t); { const char *v = " loaded"; while (*v) t[i++] = *v++; } break;
-    case IT_PATCH: { const char *v = hooks_on ? "installed" : "not yet"; while (*v) t[i++] = *v++; } break;
+    case IT_PATCH: {        /* "installed  mf A/B sa N" (test counters) or "stopped N ERROR" */
+        const char *v = !hooks_on ? "not yet" : inst_err ? "stopped " : "installed";
+        while (*v) t[i++] = *v++;
+        if (inst_err) { i += num(inst_step, t + i); t[i++] = ' '; v = inst_err; while (*v && i < 38) t[i++] = *v++; }
+        else if (hooks_on) {
+            v = "  mf "; while (*v) t[i++] = *v++;
+            i += num(mf_closes > 999 ? 999 : mf_closes, t + i); t[i++] = '/';
+            i += num(mf_redo > 999 ? 999 : mf_redo, t + i);
+            v = " sa "; while (*v) t[i++] = *v++;
+            i += num(sa_held > 9999 ? 9999 : sa_held, t + i);
+        }
+    } break;
     case IT_LL: { u32 s1 = *(volatile u32 *)0x4126F8C8u, c = s1 >= 0x41200000u && s1 < 0x48000000u && !(s1 & 3) ? *(volatile u16 *)(s1 + 0x618) : 0; i = num(c > 20 ? 20 : c, t); t[i++] = ' '; t[i++] = '>'; } break;
     case IT_PK: { const char *v = pk_steady ? "steady" : "blink"; while (v[i]) { t[i] = v[i]; i++; } } break;
     case IT_ISO: { const char *v = iso_min == 2 ? "50" : iso_min == 1 ? "80" : "100"; while (v[i]) { t[i] = v[i]; i++; } } break;
@@ -1914,7 +1927,6 @@ static u32 tv_disp_wrap(void *it, u32 n)
 #define fw_af_pos_save ((void (*)(u32, int, int))0x40628B2C)        /* settings, x, y */
 #define fw_af_area_set ((void (*)(void *, int, int))0x4086D86C)     /* LV object, x, y */
 typedef void (*lv_bounds_fn)(void *, u16 *, u16 *, u16 *, u16 *);   /* LV vt+0x154: w, h, x0, y0 */
-static u16 mf_closes, mf_redo;      /* shown on the patches row: "mf A/B" */
 static u8 mf_recheck;               /* polls left to watch the frame */
 static u8 *mf_lv;
 static u16 mf_x, mf_y, mf_ox, mf_oy;
@@ -1982,7 +1994,6 @@ static u32 pk_wrap(u32 a, u32 b, u32 c, u32 d)
     if (r && !pk_steady && (*(volatile u32 *)0x41211C58u & 0x200)) return 0;
     return r;
 }
-static u8 inst_step;
 #define NINST 30
 static const char *install_step_tab(u32 n)
 {
@@ -2045,7 +2056,7 @@ int k1poll(int argc, char **argv)
         if (polls >= 20 && GUI_MODE != 281 && GUI_MODE != 0 && !PWR_OFF && K_HOT) goto hot;   /* menu before the patches */
         if (polls < INSTALL_POLLS || GUI_MODE == 281 || GUI_MODE == 0) return 0;
         e = install_step(inst_step);
-        if (e) { msg = e; hooks_on = 1; return 0; }
+        if (e) { msg = inst_err = e; hooks_on = 1; return 0; }
         if (++inst_step >= NINST) { hooks_on = 1; set_sr_focal(); }
         return 0;
     }
