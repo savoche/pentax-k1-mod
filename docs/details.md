@@ -38,7 +38,7 @@
   0x4071BDC0, 0x4071F67C, and the F x 10 calls next to them, answer with the dialled aperture.
 - EXIF: Exif-IFD SetEntry (vtable word 0x40D88F1C → 0x40460F80) and MakerNote SetEntry
   (0x40D911AC → 0x404DB040) are wrapped: FNumber 0x829D, MakerNote 0x13, LensModel 0xA434 (a new
-  entry added after 0xA40C at 0x4046C8E4 and 0x40465404), lens series from MakerNote LensType 0x3F.
+  entry added after 0xA40C: PEF 0x4046C8E4, DNG 0x40465404, JPEG 0x404210FC), lens series from MakerNote LensType 0x3F.
 
 ## Shake Reduction focal length
 - Input Focal Length = setting 0x7E, an index into the camera's 38-entry list (8 ... 2000 mm). The

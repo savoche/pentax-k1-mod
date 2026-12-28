@@ -429,7 +429,10 @@ static int exif_setentry_hook(void *self, u8 *entry)
  * The Mark I never writes LensModel. The Exif IFD builders add their entries one by one with
  * add(list, entry) = 0x405B7804; right after 0xA40C (the last entry before 0xA434 would go) we redirect that
  * one call (a tail branch) to our add_after_a40c(), which adds the camera's entry and then a new ASCII entry
- * 0xA434 holding the profile name. Builders: 0x4046C8E4 (Exif/JPEG + PEF writer), 0x40465404 (DNG). */
+ * 0xA434 holding the profile name. Builders (one per file type, each adds 0xA434 once):
+ *   0x4046C8E4 PentaxRawMetaDataWriter (PEF, tail b), 0x40465404 DNGMetaDataWriter (tail b),
+ *   0x404210FC ExifJpegMetaDataWriter (JPEG: a bl, 0xA500 Gamma follows, so the tags stay sorted).
+ * TiffImageMetaDataWriter (0x40423850) is not used for the K-1's files and stays as it is. */
 #define fw_list_add   ((void (*)(void *, void *))0x405B7804)
 #define fw_new        ((void *(*)(u32))0x405B26E8)
 #define fw_entry_ctor ((void *(*)(void *, int, int, u32, u32))0x405B2048)
@@ -460,9 +463,11 @@ static const char *lensmodel_name(void)
     return shot_manual ? lenses[cur_lens].name : "";
 }
 
-static const u32 a40c_site[2] = { 0x4046C8E4, 0x40465404 };
+#define NA40C 3
+static const u32 a40c_site[NA40C] = { 0x4046C8E4, 0x40465404, 0x404210FC };
+static const u8 a40c_link[NA40C] = { 0, 0, 1 };   /* JPEG: bl (not a tail call) */
 
-/* both sites are tail calls: "pop {...,lr}; b add" -> "b add_after_a40c" */
+/* PEF/DNG: tail calls "pop {...,lr}; b add" -> "b add_after_a40c"; JPEG: "bl add" -> "bl add_after_a40c" */
 static u32 bl_to(u32 site, u32 target) { return 0xEB000000u | (((target - site - 8) >> 2) & 0x00FFFFFFu); }
 static u32 b_to(u32 site, u32 target) { return 0xEA000000u | (((target - site - 8) >> 2) & 0x00FFFFFFu); }
 
@@ -517,9 +522,9 @@ static const char *bl_patch(u32 site, u32 orig_target, u32 target)
 static const char *lensmodel_install(void)
 {
     u32 i, mine = (u32)&add_after_a40c;
-    for (i = 0; i < 2; i++) {
-        u32 site = a40c_site[i];
-        const char *e = call_patch(site, b_to(site, 0x405B7804u), mine, 0);
+    for (i = 0; i < NA40C; i++) {
+        u32 site = a40c_site[i], link = a40c_link[i];
+        const char *e = call_patch(site, link ? bl_to(site, 0x405B7804u) : b_to(site, 0x405B7804u), mine, link);
         if (e) return e;
     }
     return 0;
@@ -1994,7 +1999,7 @@ static u32 pk_wrap(u32 a, u32 b, u32 c, u32 d)
     if (r && !pk_steady && (*(volatile u32 *)0x41211C58u & 0x200)) return 0;
     return r;
 }
-#define NINST 30
+#define NINST 31
 static const char *install_step_tab(u32 n)
 {
     switch (n) {
@@ -2033,11 +2038,12 @@ static const char *install_step_tab(u32 n)
     case 27: return bl_patch(0x40697500, 0x405F8EC4u, (u32)&mf_close_stub);   /* MF frame follows the magnifier */
     case 28: return call_patch(0x405CB730, b_to(0x405CB730, 0x405525B4u), (u32)&sa_wrap, 0);   /* status screen flips */
     case 29: return call_patch(0x405CF45C, b_to(0x405CF45C, 0x405525B4u), (u32)&sa_wrap, 0);
+    case 30: return bl_patch(0x404210FC, 0x405B7804u, (u32)&add_after_a40c);   /* LensModel in JPEGs */
     }
     return 0;
 }
 /* install order: lowest ISO and USB first (wanted right away, independent of the rest), then the others */
-static const u8 inst_order[NINST] = { 25, 26, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29 };
+static const u8 inst_order[NINST] = { 25, 26, 0, 1, 2, 3, 30, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29 };
 static const char *install_step(u32 n) { return n < NINST ? install_step_tab(inst_order[n]) : 0; }
 
 static u16 warn_until;
