@@ -1027,7 +1027,7 @@ static void cal_beep(u32 n)          /* the rear screen is usually dark in the v
  * stores them itself at power-off). The writer checks no ranges, so a file is only used when it is complete
  * and its checksum is right: every value then came out of a camera with this firmware.
  * C25 (AF fine adjustment, 0x18B) is left out: it belongs to the body.
- * OK only asks for the job: the menu closes and k1poll does it ~2 s later with every camera task running. */
+ * The job runs with the menu still on screen but every camera task running (cfg_run). */
 static const u16 cfg_id[] = {        /* 0x8000: kept per slot */
     0x8173, 0x8174, 0x8175, 0x8176, 0x8177, 0x8178, 0x8179, 0x817A, 0x817B, 0x817C, 0x817D, 0x817E,
     0x817F, 0x8180, 0x8181, 0x8182, 0x8183, 0x8184, 0x0185, 0x8186, 0x8187, 0x8188, 0x8189, 0x818A,
@@ -1045,14 +1045,12 @@ static const u16 cfg_id[] = {        /* 0x8000: kept per slot */
 #define CFG_AFUN  "C:\\K1\\AFUNDO.TXT"
 #define CFG_AFHD  "K1AFT1 251\n"       /* same length as CFG_HEAD */
 #define CFG_FULL  "C:\\K1\\SETFULL.TXT"
-static u16 ready_until;              /* line 4 is cleared at this poll */
 static u32 shot_ms;                  /* MS_NOW at the last capture seen */
 static u8 shot_seen;
 static char cfg_msg[6][24];          /* menu values of save, restore, undo; the same for AF; empty = ">" */
 static u8 cfg_arm;                   /* row asked once: 1 save, 2 restore, 3 undo; 4..6 the same for the AF values */
 static u32 cfg_t;
-static u8 cfg_req;                   /* job for k1poll: 1..6, 0x80 = waiting */
-static u16 cfg_at;
+static u8 cfg_req;                   /* job asked for: 1..6 */
 static char *cfg_buf;                /* 0x6030: fw_readfile must never get a buffer smaller than the file (froze) */
 static u32 cfg_put(char *o, const char *t) { u32 i = 0; while (t[i]) { o[i] = t[i]; i++; } o[i] = 0; return i; }
 static u32 hexn(u32 v, u32 n, char *o) { u32 i; for (i = 0; i < n; i++) o[i] = "0123456789ABCDEF"[(v >> (4 * (n - 1 - i))) & 15]; return n; }
@@ -1199,7 +1197,10 @@ static void cfg_press(u32 w)         /* w: 1 save, 2 restore, 3 undo; 4..6 AF. F
     const char *e;
     u32 t = MS_NOW - cfg_t, i;
     if (cfg_arm == w && t < 400) return;          /* one dial turn may give several steps */
-    if (cfg_arm == w && t <= 8000) { cfg_arm = 0; cfg_put(m, "starting"); cfg_req = (u8)w; return; }
+    if (cfg_arm == w && t <= 8000) { cfg_arm = 0; 
+        /* never while the camera may still write a picture (a DNG ended up empty that way) */
+        if (GUI_MODE == 281 || (shot_seen && MS_NOW - shot_ms < 15000)) { cfg_put(m, "wait 15 s after a shot"); return; }
+        cfg_put(m, w == 1 || w == 4 ? "saving ..." : "restoring ..."); cfg_req = (u8)w; return; }
     cfg_arm = 0;
     if (!cfg_s1()) { cfg_put(m, "no settings object"); return; }
     if (w == 1 || w == 4) cfg_put(m, "OK again to save");
@@ -1210,19 +1211,12 @@ static void cfg_press(u32 w)         /* w: 1 save, 2 restore, 3 undo; 4..6 AF. F
     }
     cfg_arm = (u8)w; cfg_t = MS_NOW;
 }
-static void cfg_poll(void)           /* from k1poll, every camera task running */
+static void cfg_job(void)            /* from cfg_run, with the camera's tasks running; the result goes to the menu row */
 {
-    u32 w = cfg_req & 0x7F, i;
-    char *m, b[40];
+    u32 w = cfg_req, i;
+    char *m = cfg_msg[w - 1];
     const char *e;
-    if (!cfg_req || PWR_OFF) return;
-    if (!(cfg_req & 0x80)) { cfg_req |= 0x80; cfg_at = (u16)(polls + 20); say("4", "SETTINGS: WAIT", "1"); return; }
-    if ((s16)(polls - cfg_at) < 0) return;
-    /* never while the camera may still write a picture (a DNG ended up empty that way) */
-    if (GUI_MODE == 281 || (shot_seen && MS_NOW - shot_ms < 15000)) return;
     cfg_req = 0;
-    m = cfg_msg[w - 1];
-    say("4", w == 1 || w == 4 ? "SETTINGS: SAVING" : "SETTINGS: RESTORING", "1");
     if (!cfg_s1()) e = "no settings object";
     else if (w == 1) { e = cfg_save(CFG_FILE, 0); if (!e) cfg_full(); }
     else if (w == 4) e = cfg_save(CFG_AF, 1);
@@ -1230,15 +1224,10 @@ static void cfg_poll(void)           /* from k1poll, every camera task running *
         e = w == 2 ? cfg_save(CFG_UNDO, 0) : w == 5 ? cfg_save(CFG_AFUN, 1) : 0;      /* the way back first; without it nothing is changed */
         if (!e) e = cfg_load(cfg_file(w), w > 3);
     }
-    if (e) { cfg_put(m, e); i = cfg_put(b, "SETTINGS: "); cfg_put(b + i, e); }
-    else if (w == 1 || w == 4) { cfg_put(m, "saved"); cfg_put(b, w == 1 ? "SETTINGS SAVED" : "AF VALUES SAVED"); }
-    else {
-        if (w > 3) { i = af_diff(); af_put(); } else i = cfg_diff(1);
-        i = num(i, m); cfg_put(m + i, " restored");
-        cfg_put(b, "RESTORED - SWITCH OFF AND ON");
-    }
-    say("4", b, "1");
-    ready_until = (u16)(polls + 60); if (!ready_until) ready_until = 1;
+    if (e) cfg_put(m, e);
+    else if (w == 1 || w == 4) cfg_put(m, "saved");
+    else if (w > 3) { i = af_diff(); af_put(); cfg_put(m + num(i, m), " restored"); }
+    else { cfg_diff(1); cfg_put(m, "done: switch off and on"); }
 }
 /* event log K1\AFCAL.TXT (appended): "t_ms event mode a b" */
 static void cal_log(const char *ev, int a, int b)
@@ -1615,7 +1604,7 @@ static const char *const item_help[27] = {
     "OK or right: max brighten, max darken and safety margin. MENU, INFO or Lock: back.",
     "How much darker than normal metering ETTR may go for highlights: -1 to -6 EV. Brighter highlights clip.",
     "Distance kept below raw clipping (0.1 to 1.0 EV). Light sources smaller than a metering cell (lamps, reflections) still clip.",
-    "Saves the camera's settings (Custom 1-24 and 26, buttons, dials, AF, display, language, dates ...; also U1-U5) to K1\\SETTINGS.TXT, and a full copy to SETFULL.TXT (private: may hold name and Wi-Fi password). OK twice.",
+    "Saves the camera's settings (Custom 1-24 and 26, buttons, dials, AF, display, language, dates ...; also U1-U5) to K1\\SETTINGS.TXT, and a full copy to SETFULL.TXT (private: may hold name and Wi-Fi password). OK twice, then wait for \"saved\".",
     "Puts the saved settings back. OK shows how many differ, OK again restores. The present ones go to K1\\SETUNDO.TXT first. Switch off and on afterwards. Not AF adjustment, names, Wi-Fi.",
     "Puts back the settings from before the last restore. OK shows how many differ, OK again does it. Switch off and on afterwards.",
     "Saves AF Fine Adjustment to K1\\AFTUNE.TXT: all lenses, the Apply All value and Off/All/One (also of U1-U5). OK twice. These values belong to this body: not for another camera.",
@@ -1818,6 +1807,19 @@ static u8 *lv_service(void)
     l = *(volatile u32 *)(g + 0x164);
     return ram_obj(l, 0x40D6FC58u) ? (u8 *)l : 0;
 }
+static void cfg_run(void)            /* settings job: the menu stays on screen, the camera's tasks run */
+{
+    u32 i;
+    /* keys up first, or the camera would see the OK press */
+    for (i = 0; i < 300 && !PWR_OFF && (K_UP || K_DOWN || K_LEFT || K_RIGHT || K_INFO || K_MENU || K_LOCK || K_OK || K_HALF); i++) fw_dly_tsk(10);
+    if (PWR_OFF) { cfg_req = 0; return; }
+    resume_camera();
+    fw_dly_tsk(300);
+    cfg_job();
+    fw_dly_tsk(100);
+    pause_camera();
+    if (OSD1_SA != (u32)fb) gfx_show();
+}
 static void run_menu(void)
 {
     u32 sc = fw_sc_get(), woke = !fw_sc_ison(sc);
@@ -1885,8 +1887,9 @@ static void run_menu(void)
             else if (((e & 0x0C) || rd) && n) {
                 if (!rd) rd = (e & 0x08) ? 1 : -1;
                 sel = cur_items()[row];
-                { u8 was = cal_run; change(rd); if ((!was && cal_run) || cfg_req) break; }   /* calibration or settings job started: close the menu */
+                { u8 was = cal_run; change(rd); if (!was && cal_run) break; }   /* calibration started: close the menu */
                 gfx_draw();
+                if (cfg_req) { cfg_run(); gfx_draw(); prev = 0x3F; }
             } else if (OSD1_SA != (u32)fb) gfx_show();   /* something put the camera's screen back */
             continue;
         }
@@ -2543,7 +2546,7 @@ static const char *install_step_tab(u32 n)
 static const u8 inst_order[NINST] = { 25, 26, 0, 1, 31, 2, 3, 30, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29, 32, 33 };
 static const char *install_step(u32 n) { return n < NINST ? install_step_tab(inst_order[n]) : 0; }
 
-static u16 warn_until;
+static u16 warn_until, ready_until;
 static void ready_msg(const char *e)    /* start-up: patches done (~3 s, line 4 like MENU_LOADED / LENSES) */
 {
     char b[40];
@@ -2562,7 +2565,6 @@ int k1poll(int argc, char **argv)
     polls++;
     if (!(polls & 31)) cal_refresh();
     if (GUI_MODE == 281) { shot_ms = MS_NOW; shot_seen = 1; }
-    cfg_poll();
     if (state_dirty && (u16)(polls - dirty_at) >= 30) save_state();   /* ~3 s after the last change */
     if (!hooks_on) {
         last_gui = GUI_MODE;
