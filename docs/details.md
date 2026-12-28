@@ -34,7 +34,9 @@
   suspended (ReleaseDriveService, ReleaseCheckService, SwitchService, Scheduler, AppSwitcher,
   CameraUiService, GuiApp, SchdlrGui, SchedulerUi, AESwitchDial). Text via the shell's `script_osd`.
 - Camera setting 0x189 = Custom menu 4 item 23 "Save Menu Location" (found by diffing settings 0..0x1AD with k1sdump): 0 = Reset Menu Location (the camera's menu opens on its first tab), 1 = Save. The camera keeps the last menu page in 0x0FA and the item in 0x0FB (0xFB = 9 with the cursor in the tab bar). The mod's menu follows 0x189 (read with 0x4063DA90).
-- State in `K1\STATE.TXT` (shell MED_fopen / MED_fputs / MED_fclose).
+- State in `K1\STATE.TXT` (shell MED_fopen / MED_fputs / MED_fclose), written ~3 s after the last change or when the menu closes.
+  Line 1: `<F x 10> A<av> Z<zoom> P<peaking> I<iso> L<focal> <lens name>`; line 2: `E<ettr> X<max brighten> D<max darken> M<margin x 10>`.
+  0.8.6 and older read only the first 64 bytes and stop the lens name at the line end, so they ignore line 2.
 
 ## Aperture
 - Rear-dial job: GetRearDialControl 0x4062B924, called by AESwitchDial at 0x403DA08C (wrapped). Job 0
@@ -131,9 +133,33 @@
   keeps its own minimum (100 seen in Live View). The Mark I emulator cannot finish a capture, so the
   EXIF ISO was not checked there.
 
+## ETTR (Live View)
+- LV AE object, vtable 0x40D79FC8 (slot 5 0x40238DC4 metering per LV AE cycle, slot 6 0x4023943C second metering).
+  Grid pointer ae+0xC04: 32x32 u32 cells, about 256 x log2(luminance), following the real exposure (also the
+  light loss of fast apertures). Measured value m at ae+0xC40, target z at ae+0xC44 (2355 at 0 EV, +256 per EV of
+  compensation), err = z - m at ae+0xC4C. Metering mode [[ae+0xC]+0xC] (0 multi, 1 centre-weighted, 2 spot).
+- Hooks: HETA 0x40238F8C and HETB 0x40239524, both `str r0,[r4,#0xC40]` (E5840C40), replaced by `bl` (via a veneer)
+  to a stub that stores m - b and leaves it in r0 (HETB computes err from r0 next). The camera's own AE then
+  settles b brighter; flags and registers are kept.
+- Shift b (1/256 EV, + = brighter): h = grid max - m does not depend on the exposure, so b = target - 2355 - h,
+  limited to max brighten / max darken, hysteresis 20, at most +16 / -32 per cycle. Target = 3425 - margin x 256
+  (raw clip at grid ~3425: body calibration log2(raw p99.9 above black) = max/256 + 0.6 +-0.15, multi/CW/spot,
+  ISO 100 and 400).
+- The grid saturates at a varying level (3221 and 3397 seen). >= 5 cells within 8 of the max (max >= 3100), or a
+  max that stays put while m rises by 32, count as clipped: b steps down 85 (1/3 EV), is capped there, waits
+  6 cycles, and the max is learned as the ceiling; the target is then at most ceiling - 40. The cap is lifted when
+  the max is 64 below the ceiling; the ceiling resets after a 2 s gap in the LV metering or a metering-mode change.
+  Positive compensation skips the clipped test (the clipping is wanted); at the ceiling b never rises.
+- Active with ETTR on, mode dial P/Sv/Tv/Av/TAv (1/5/7/6/14) and GUI mode 3 (still and movie LV). Half-press
+  (and AE-L): b frozen; HETB only applies the frozen b. Small light sources (smaller than a cell) still clip.
+- No card writes from this path (a DNG once ended up 0 bytes when a diagnostic log was written during a save).
+  The LV text is written with `script_osd` from the poll for ~2 s when ETTR starts and after changes >= 1/3 EV
+  (a permanent text flickers against the LV redraws). The LV info itself is made of GUI text widgets
+  (0x405E19A8(lv, id), filled by 0x40692AE4); drawing into one of those is a possible later step.
+
 ## Card builder
 `docs/index.html` is made by `tools/mkbuilder.py` (run by build.py) from `tools/builder.html` and the
-files in `card/` and `setup/`. It checks the firmware file's sha256, unpacks the LZ77 block stream
+files in `card/` (every `K1\MENU*.BIN` part) and `setup/`. It checks the firmware file's sha256, unpacks the LZ77 block stream
 (format as documented by pentax-firmware-tool) up to the key at image offset 0x9F8309 and checks the
 key's sha256. Neither the firmware nor the key is in the page.
 

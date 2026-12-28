@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Write docs/index.html: the card builder page with the mod's own files embedded (no Ricoh data)."""
-import base64, json, os
+import base64, glob, json, os
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-names = ["card/script/startup.ttl", "card/K1/MENU.BIN", "card/K1/MENU2.BIN", "card/K1/FONT.BIN", "card/K1/CMD.TXT",
+menus = sorted(os.path.relpath(p, root).replace(os.sep, "/") for p in glob.glob(os.path.join(root, "card/K1/MENU*.BIN")))   # every part the build made
+names = ["card/script/startup.ttl", *menus, "card/K1/FONT.BIN", "card/K1/CMD.TXT",
          "card/K1/LENSES.TXT", "card/K1/LENSNAME.TXT", "setup/script-mode-on/00077970.562", "setup/script-mode-off/00077970.562"]
 files = {n: base64.b64encode(open(os.path.join(root, n), "rb").read()).decode() for n in names}
 version = open(os.path.join(root, "VERSION")).read().strip()
