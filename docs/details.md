@@ -79,6 +79,12 @@
   checks are changed: the LV frame drawer (0x4068EAF0 beq -> nop), the AF-point button
   (0x4069994C beq -> nop) and the magnifier start (0x40699804: MF takes the Select path,
   `beq 0x40699844`). The frame position (LV object +0xE0/+0xE2) is kept by the camera itself.
+- The frame follows the magnifier: on an MF close the magnifier (0x40697144) only saves its centre
+  (frame coordinates 720x480 << 12) with `bl 0x405F8EC4` at 0x40697500. That call goes to our hook,
+  which keeps the save, skips movie LV, turns the centre into the frame's top-left (rounded, clamped to
+  the area from LV vt+0x154) and writes LV object +0xE0/+0xE2, the settings (0x40628B2C) and the AF-area
+  copy (0x4086D86C). A close less than 3 px from the frame leaves it alone (no creep); if the camera
+  moves the frame back within ~1.5 s, k1poll puts it at the magnifier position again.
 
 ## Graphical menu
 - The rear screen's OSD is a 720x480 RGBA layer (LCD OSD1 registers at 0x200C7000, buffer address at

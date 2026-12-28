@@ -1860,6 +1860,72 @@ static u32 tv_disp_wrap(void *it, u32 n)
     return (u32)(t < 0x10 ? 0x10 : t);
 }
 
+/* ---- MF focus frame follows the magnifier ----
+ * The magnifier (0x40697144) keeps its centre in frame coordinates (720x480, << 12). When it closes in MF
+ * it only saves that centre (bl 0x405F8EC4 at 0x40697500; AF never gets there), so the frame stayed where
+ * it was. We keep that save and then move the frame (top-left = centre - half the frame size, clamped to
+ * the area the LV object's vt+0x154 reports) to LV object +0xE0/+0xE2, the settings (0x40628B2C) and the
+ * AF-area copy (0x4086D86C). Rounded to the nearest pixel, and a close less than 3 px from the frame keeps
+ * the frame as it is, so opening and closing without moving never creeps. If the camera puts the frame
+ * back to where it was within ~1.5 s, k1poll moves it again (mf_poll). */
+#define LV_VT          0x40D69414u
+#define fw_mag_save    ((void (*)(void *, int, int))0x405F8EC4)
+#define fw_frame_size  ((void (*)(int *, void *))0x4086D7A4)        /* {w, h} of the AF frame */
+#define fw_af_pos_save ((void (*)(u32, int, int))0x40628B2C)        /* settings, x, y */
+#define fw_af_area_set ((void (*)(void *, int, int))0x4086D86C)     /* LV object, x, y */
+typedef void (*lv_bounds_fn)(void *, u16 *, u16 *, u16 *, u16 *);   /* LV vt+0x154: w, h, x0, y0 */
+static u16 mf_closes, mf_redo;      /* shown on the patches row: "mf A/B" */
+static u8 mf_recheck;               /* polls left to watch the frame */
+static u8 *mf_lv;
+static u16 mf_x, mf_y, mf_ox, mf_oy;
+static int mf_clamp(int v, int lo, int span, int size)
+{
+    if (v > lo + span - size) v = lo + span - size;
+    if (v < lo) v = lo;
+    return v;
+}
+static int mf_near(int a, int b) { return a - b <= 2 && b - a <= 2; }
+static void mf_close_hook(void *obj, int cx, int cy, u8 *lv)
+{
+    u16 w0 = 0, h0 = 0, x0 = 0, y0 = 0, ox, oy;
+    int sz[2], x, y;
+    fw_mag_save(obj, cx, cy);                         /* the camera's own save, unchanged */
+    if (lv[0x41] == 1) return;                        /* movie LV: its frame is +0xE4/+0xE6, left alone */
+    fw_frame_size(sz, lv);
+    ((lv_bounds_fn)(*(u32 **)lv)[0x154 / 4])(lv, &w0, &h0, &x0, &y0);
+    mf_closes++;
+    x = mf_clamp(((cx + 0x800) >> 12) - sz[0] / 2, x0, w0, sz[0]);
+    y = mf_clamp(((cy + 0x800) >> 12) - sz[1] / 2, y0, h0, sz[1]);
+    ox = *(volatile u16 *)(lv + 0xE0); oy = *(volatile u16 *)(lv + 0xE2);
+    if (mf_near(x, ox) && mf_near(y, oy)) return;     /* not moved: keep the frame exactly */
+    *(volatile u16 *)(lv + 0xE0) = (u16)x;
+    *(volatile u16 *)(lv + 0xE2) = (u16)y;
+    fw_af_pos_save(*(u32 *)(lv + 0xC), x, y);
+    fw_af_area_set(lv, (s16)x, (s16)y);
+    mf_lv = lv; mf_x = (u16)x; mf_y = (u16)y; mf_ox = ox; mf_oy = oy;
+    mf_recheck = 15;
+}
+/* at 0x40697500 the LV object is in r4 */
+__attribute__((naked)) static void mf_close_stub(void)
+{
+    __asm__ volatile("mov r3, r4\n"
+                     "b %0\n" :: "i"(mf_close_hook));
+}
+static void mf_poll(void)          /* every other poll while mf_recheck runs */
+{
+    u8 *lv = mf_lv;
+    if (!mf_recheck) return;
+    if (--mf_recheck & 1) return;
+    if (GUI_MODE != 3 || (u32)lv < 0x40000000u || (u32)lv >= 0x48000000u || *(u32 *)lv != LV_VT) { mf_recheck = 0; return; }
+    if (*(volatile u16 *)(lv + 0xE0) == mf_x && *(volatile u16 *)(lv + 0xE2) == mf_y) return;
+    if (*(volatile u16 *)(lv + 0xE0) != mf_ox || *(volatile u16 *)(lv + 0xE2) != mf_oy) { mf_recheck = 0; return; }  /* moved by the user */
+    *(volatile u16 *)(lv + 0xE0) = mf_x;
+    *(volatile u16 *)(lv + 0xE2) = mf_y;
+    mf_redo++;
+    fw_af_pos_save(*(u32 *)(lv + 0xC), mf_x, mf_y);
+    fw_af_area_set(lv, mf_x, (s16)mf_y);
+}
+
 /* ---- the patches, installed one per poll ---- */
 #ifndef INSTALL_POLLS
 #define INSTALL_POLLS 80                 /* ~9 s after loading */
@@ -1877,7 +1943,7 @@ static u32 pk_wrap(u32 a, u32 b, u32 c, u32 d)
     return r;
 }
 static u8 inst_step;
-#define NINST 27
+#define NINST 28
 static const char *install_step_tab(u32 n)
 {
     switch (n) {
@@ -1913,11 +1979,12 @@ static const char *install_step_tab(u32 n)
     /* USB: while a script runs, the USB task's sub-order 5 skips the Idle cable check (b at 0x406A7AA0),
      * so a cable plugged in never switched to USB mode; the nop lets it fall into that check */
     case 26: return patch_word(0x406A7AA0, 0xEA00003Fu, 0xE1A00000u);
+    case 27: return bl_patch(0x40697500, 0x405F8EC4u, (u32)&mf_close_stub);   /* MF frame follows the magnifier */
     }
     return 0;
 }
 /* install order: lowest ISO and USB first (wanted right away, independent of the rest), then the others */
-static const u8 inst_order[NINST] = { 25, 26, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 };
+static const u8 inst_order[NINST] = { 25, 26, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27 };
 static const char *install_step(u32 n) { return n < NINST ? install_step_tab(inst_order[n]) : 0; }
 
 static u16 warn_until;
@@ -1950,6 +2017,7 @@ int k1poll(int argc, char **argv)
         fw_osdclr(3, av);
         warn_until = 0;
     }
+    mf_poll();
     if (hooks_on) {          /* ~100 ms of 10 ms steps, so no rear-dial click is missed */
         u32 i;
         for (i = 0; i < 10 && !(!PWR_OFF && K_HOT); i++) { rear_dial_step(); cal_step(); fw_dly_tsk(10); }
