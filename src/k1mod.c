@@ -760,7 +760,7 @@ static void change(int d)
 {
     if (sel == 13) {   /* IT_ETTR */ et_on = !et_on; et_reset(); mark_dirty(polls); return; }
     if (sel == IT_ETX) { int x = et_bmax() / 256 + (d > 0 ? 1 : -1); et_xsel = (u8)(x < 1 ? 5 : x > 5 ? 1 : x); mark_dirty(polls); return; }
-    if (sel == IT_ETDN) { int x = -et_bmin() / 256 + (d > 0 ? 1 : -1); et_dsel = (u8)(x < 1 ? 6 : x > 6 ? 1 : x); mark_dirty(polls); return; }
+    if (sel == IT_ETDN) { int x = -et_bmin() / 256 + (d > 0 ? -1 : 1); et_dsel = (u8)(x < 1 ? 6 : x > 6 ? 1 : x);   /* left: more negative */ mark_dirty(polls); return; }
     if (sel == IT_ETMG) { int x = et_mtenth() + (d > 0 ? 1 : -1); et_msel = (u8)(x < 1 ? 10 : x > 10 ? 1 : x); mark_dirty(polls); return; }
     if (sel == IT_ETS) { if (d > 0) { es_on = 1; row = 0; } return; }
     if (sel == 12) { iso_min = (u8)((iso_min + 3 + (d > 0 ? 2 : 1)) % 3);   /* left: lower (100 > 80 > 50), right: higher */ mark_dirty(polls); if (hooks_on) { const char *e = iso_apply(); if (e) msg = e; } return; }
@@ -1348,11 +1348,11 @@ static const char *const item_help[20] = {
     "ETTR test values: shift (1/256 EV, + = brighter), grid max, cells at the max, learned grid ceiling.",
     "ETTR test counters: LV metering calls (A), second metering calls (B), clipping steps (s).",
     "How much brighter than normal metering ETTR may go: +1 to +5 EV.",
-    "OK or right: ETTR on/off, max brighten, max darken and safety margin. MENU, INFO or Lock: back.",
+    "OK or right: max brighten, max darken and safety margin. MENU, INFO or Lock: back.",
     "How much darker than normal metering ETTR may go for highlights: -1 to -6 EV. Brighter highlights clip.",
     "Distance kept below raw clipping (0.1 to 1.0 EV). Light sources smaller than a metering cell (lamps, reflections) still clip." };
 #define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -20: delete. OK twice: write. MENU, INFO, Lock: back; half-press: close."
-static const u8 es_items[5] = { IT_ETTR, IT_ETX, IT_ETDN, IT_ETMG, IT_NONE };
+static const u8 es_items[4] = { IT_ETX, IT_ETDN, IT_ETMG, IT_NONE };
 static const u8 *cur_items(void) { return es_on ? es_items : tab_items[tab]; }
 static u32 nrows(void) { const u8 *it = cur_items(); u32 n = 0; while (n < 6 && it[n] != IT_NONE) n++; return n; }
 static u32 steps10(int u, char *o, int sign)   /* units (2 per step) -> "+0.5" ("0.1" without sign) */
@@ -2276,7 +2276,19 @@ static const char *install_step_tab(u32 n)
 static const u8 inst_order[NINST] = { 25, 26, 0, 1, 31, 2, 3, 30, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29, 32, 33 };
 static const char *install_step(u32 n) { return n < NINST ? install_step_tab(inst_order[n]) : 0; }
 
-static u16 warn_until;
+static u16 warn_until, ready_until;
+static void ready_msg(const char *e)    /* start-up: patches done (~3 s, line 4 like MENU_LOADED / LENSES) */
+{
+    char b[40];
+    u32 i = 0;
+    const char *s = e ? "MOD: PATCHES STOPPED " : "MOD READY";
+    while (*s) b[i++] = *s++;
+    if (e) i += num(inst_step, b + i);
+    b[i] = 0;
+    say("4", b, "1");
+    ready_until = (u16)(polls + 30);
+    if (!ready_until) ready_until = 1;
+}
 int k1poll(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -2293,14 +2305,19 @@ int k1poll(int argc, char **argv)
         if (polls >= 20 && GUI_MODE != 281 && GUI_MODE != 0 && !PWR_OFF && K_HOT) goto hot;   /* menu before the patches */
         if (polls < INSTALL_POLLS || GUI_MODE == 281 || GUI_MODE == 0) return 0;
         e = install_step(inst_step);
-        if (e) { msg = inst_err = e; hooks_on = 1; return 0; }
-        if (++inst_step >= NINST) { hooks_on = 1; set_sr_focal(); }
+        if (e) { msg = inst_err = e; hooks_on = 1; ready_msg(e); return 0; }
+        if (++inst_step >= NINST) { hooks_on = 1; set_sr_focal(); ready_msg(0); }
         return 0;
     }
     if (mismatch_new) {                    /* warning on OSD line 2 for ~3 s */
         mismatch_new = 0;
         say("2", lenses[cur_lens].type == 'S' ? " LENS IS M42 - PROFILE S? " : " LENS IS K/M - PROFILE M? ", "1");
         warn_until = (u16)(polls + 30);
+    }
+    if (ready_until && (u16)(polls - ready_until) < 0x8000) {
+        const char *av[4] = { "script_osdclr", "4", "4", 0 };
+        fw_osdclr(3, av);
+        ready_until = 0;
     }
     if (warn_until && polls == warn_until) {
         const char *av[4] = { "script_osdclr", "2", "2", 0 };
