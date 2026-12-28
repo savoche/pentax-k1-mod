@@ -752,8 +752,8 @@ static const char *iso_apply(void)
     return e;
 }
 
-enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_ETTR, IT_ETD, IT_ETN, IT_ETX, IT_ETS, IT_ETDN, IT_ETMG, IT_DUMP, IT_NONE };
-static void dump_settings(void);
+enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_ETTR, IT_ETD, IT_ETN, IT_ETX, IT_ETS, IT_ETDN, IT_ETMG, IT_SAVE, IT_REST, IT_UNDO, IT_NONE };
+static void cfg_press(u32 w);
 static u8 es_on;      /* menu: the ETTR settings page is open */
 static u8 tab, row;
 static void et_reset(void);
@@ -764,7 +764,7 @@ static void change(int d)
     if (sel == IT_ETDN) { int x = -et_bmin() / 256 + (d > 0 ? -1 : 1); et_dsel = (u8)(x < 1 ? 6 : x > 6 ? 1 : x);   /* left: more negative */ mark_dirty(polls); return; }
     if (sel == IT_ETMG) { int x = et_mtenth() + (d > 0 ? 1 : -1); et_msel = (u8)(x < 1 ? 10 : x > 10 ? 1 : x); mark_dirty(polls); return; }
     if (sel == IT_ETS) { if (d > 0) { es_on = 1; row = 0; } return; }
-    if (sel == IT_DUMP) { if (d > 0) dump_settings(); return; }
+    if (sel >= IT_SAVE && sel <= IT_UNDO) { if (d > 0) cfg_press(sel - IT_SAVE + 1); return; }
     if (sel == 12) { iso_min = (u8)((iso_min + 3 + (d > 0 ? 2 : 1)) % 3);   /* left: lower (100 > 80 > 50), right: higher */ mark_dirty(polls); if (hooks_on) { const char *e = iso_apply(); if (e) msg = e; } return; }
     if (sel >= 5) { if (sel == 5) cal_toggle(); else if (sel == 7) cal_wr_press(); else if (sel == 11 && d > 0) ll_open();   /* IT_LL */ return; }   /* 8..10: config rows, read only */
     mark_dirty(polls);
@@ -1020,70 +1020,170 @@ static void cal_beep(u32 n)          /* the rear screen is usually dark in the v
     u32 o = fw_aud_obj(fw_aud_get());
     while (n--) { fw_aud_play(o, 1); if (n) fw_dly_tsk(250); }
 }
-/* ---- settings dump (test, read only) ----
- * The camera's whole settings block: 0x4698 bytes at S1+0x14 (size as in 0x4063B8C4 / 0x4063B95C).
- * Ids < 0x1AE: byte block+0x7F6+bank*0x58A+id; ids >= 0x1AE: byte block+0x2D0+id-0x1AE (getter 0x4063DA90).
- * One new file per dump, K1\SD<n>_<time>.TXT, 64 bytes per line. */
-#define SET_SIZE 0x4698u
+/* ---- save / restore camera settings (config tab) ----
+ * One line per value, "iii s vv": setting id, slot (0 = normal modes, 2..6 = U1..U5), value; only the ids
+ * below. Read with 0x4063DA90, written with 0x4063C0A0, as the camera's menus do (both copies; the camera
+ * stores them itself at power-off). The writer checks no ranges, so a file is only used when it is complete
+ * and its checksum is right: every value then came out of a camera with this firmware.
+ * C25 (AF fine adjustment, 0x18B) is left out: it belongs to the body.
+ * OK only asks for the job: the menu closes and k1poll does it ~2 s later with every camera task running. */
+static const u16 cfg_id[] = {        /* 0x8000: kept per slot */
+    0x8173, 0x8174, 0x8175, 0x8176, 0x8177, 0x8178, 0x8179, 0x817A, 0x817B, 0x817C, 0x817D, 0x817E,
+    0x817F, 0x8180, 0x8181, 0x8182, 0x8183, 0x8184, 0x0185, 0x8186, 0x8187, 0x8188, 0x8189, 0x818A,
+    0x818C, 0x02E0, 0x02E3, 0x02B0, 0x02DC, 0x02DD, 0x02DF, 0x02DE, 0x02DA, 0x02DB, 0x02B6, 0x02B5,
+    0x02BC, 0x02B7, 0x0231, 0x80A0, 0x80A1, 0x80A6, 0x80A7, 0x80A8, 0x80A9, 0x80A2, 0x80DA, 0x80DE,
+    0x806B, 0x806C, 0x8065, 0x80CF, 0x80D7, 0x00D9, 0x8090, 0x01BD, 0x008C, 0x009D, 0x0099, 0x008D,
+    0x008E, 0x01FA, 0x01F5, 0x01F6, 0x01F7, 0x01F8, 0x01F9, 0x01E6, 0x01E7, 0x01E8, 0x01E9, 0x01EA,
+    0x01EB, 0x02B1, 0x02BF, 0x02BE, 0x80C3, 0x80C4, 0x80BD, 0x80C1, 0x80AA, 0x80AB, 0x80AC, 0x80AD,
+    0x80AE, 0x80AF, 0x80B0, 0x80B1, 0x028C, 0x0291, 0x0297, 0x0299 };
+#define NCFG (sizeof(cfg_id) / sizeof(cfg_id[0]))
+#define CFG_FILE  "C:\\K1\\SETTINGS.TXT"
+#define CFG_UNDO  "C:\\K1\\SETUNDO.TXT"
+#define CFG_HEAD  "K1SET1 251\n"
 static u16 ready_until;              /* line 4 is cleared at this poll */
-static char dump_msg[24];            /* menu value, empty = ">" */
-static u32 shot_ms;                  /* MS_NOW at the last capture seen, 0 = none */
+static u32 shot_ms;                  /* MS_NOW at the last capture seen */
 static u8 shot_seen;
-static void dump_say(const char *v) { u32 i = 0; while (v[i] && i < 23) { dump_msg[i] = v[i]; i++; } dump_msg[i] = 0; }
+static char cfg_msg[3][24];          /* menu values of save, restore, undo; empty = ">" */
+static u8 cfg_arm;                   /* row asked once: 1 save, 2 restore, 3 undo */
+static u32 cfg_t;
+static u8 cfg_req;                   /* job for k1poll: 1..3, 0x80 = waiting */
+static u16 cfg_at;
+static char *cfg_buf;                /* 0x6030: fw_readfile must never get a buffer smaller than the file (froze) */
+static u32 cfg_put(char *o, const char *t) { u32 i = 0; while (t[i]) { o[i] = t[i]; i++; } o[i] = 0; return i; }
 static u32 hexn(u32 v, u32 n, char *o) { u32 i; for (i = 0; i < n; i++) o[i] = "0123456789ABCDEF"[(v >> (4 * (n - 1 - i))) & 15]; return n; }
-/* OK only asks for the dump; the menu closes, and k1poll writes ~2 s later with every camera task running,
- * in ~40 blocks (MED_fputs takes < 0x400 bytes per call). Line 4 shows the stage. */
-static u8 dump_req, dump_n;
-static u16 dump_at;
-static char dump_buf[0x3F0];
-static void dump_settings(void) { dump_req = 1; dump_say("starting ..."); }
-static void dump_run(void)
+static int hexv(const char *p, u32 n)
 {
-    char name[] = "C:\\K1\\SD1_0000.TXT", *l = dump_buf;
-    const char *op[4] = { "MED_fopen", name, "w", 0 };
-    const char *pu[3] = { "MED_fputs", dump_buf, 0 };
+    int v = 0;
+    while (n--) { char c = *p++; if (c >= '0' && c <= '9') v = v * 16 + c - '0'; else if (c >= 'A' && c <= 'F') v = v * 16 + c - 'A' + 10; else return -1; }
+    return v;
+}
+static u32 cfg_sum(const char *p, u32 n) { u32 h = 0x811C9DC5u; while (n--) h = (h ^ (u8)*p++) * 0x01000193u; return h; }
+static u32 cfg_s1(void) { u32 s1 = *(volatile u32 *)0x4126F8C8u; return s1 >= 0x41200000u && s1 < 0x48000000u && !(s1 & 3) ? s1 : 0; }
+static int cfg_mem(void) { if (!cfg_buf) cfg_buf = fw_alloc(0x6030); return (u32)cfg_buf >= 0x40000000u; }
+/* walk the values: i = table index, sl = slot; 0 at the end */
+static int cfg_next(const u32 *i, u32 *id)
+{
+    if (*i >= NCFG) return 0;
+    *id = cfg_id[*i] & 0x7FFF;
+    return 1;
+}
+static void cfg_step(u32 *i, u32 *sl)
+{
+    if ((cfg_id[*i] & 0x8000) && *sl < 6) *sl = *sl ? *sl + 1 : 2;
+    else { *sl = 0; (*i)++; }
+}
+static u32 cfg_format(char *b)       /* the current values as file text, returns the length */
+{
+    u32 s1 = cfg_s1(), n, i = 0, sl = 0, id;
+    n = cfg_put(b, CFG_HEAD);
+    while (cfg_next(&i, &id)) {
+        n += hexn(id, 3, b + n); b[n++] = ' '; b[n++] = (char)('0' + sl); b[n++] = ' ';
+        n += hexn(fw_set_get((void *)s1, id, sl) & 0xFF, 2, b + n); b[n++] = '\n';
+        cfg_step(&i, &sl);
+    }
+    id = cfg_sum(b, n);
+    n += cfg_put(b + n, "SUM "); n += hexn(id, 8, b + n); b[n++] = '\n'; b[n] = 0;
+    return n;
+}
+/* read and check a file: 0 or the reason; cfg_buf then holds exactly the values cfg_format would write */
+static const char *cfg_load(const char *file)
+{
+    int n;
+    u32 i = 0, sl = 0, id, p;
+    char w[16];
+    if (!cfg_mem()) return "no memory";
+    n = fw_readfile(file, cfg_buf, 0x6030);
+    if (n <= 0) return "nothing saved yet";
+    cfg_buf[n < 0x6000 ? n : 0x6000] = 0;
+    for (i = p = 0; cfg_buf[i]; i++) if (cfg_buf[i] != '\r') cfg_buf[p++] = cfg_buf[i];   /* MED_fputs may write CR LF */
+    cfg_buf[p] = 0;
+    for (p = 0; CFG_HEAD[p]; p++) if (cfg_buf[p] != CFG_HEAD[p]) return "file not usable";
+    for (i = 0; cfg_next(&i, &id); cfg_step(&i, &sl), p += 9) {
+        if (hexv(cfg_buf + p, 3) != (int)id || cfg_buf[p + 3] != ' ' || cfg_buf[p + 4] != (char)('0' + sl) || cfg_buf[p + 5] != ' '
+            || hexv(cfg_buf + p + 6, 2) < 0 || cfg_buf[p + 8] != '\n') return "file not usable";
+    }
+    i = cfg_put(w, "SUM "); hexn(cfg_sum(cfg_buf, p), 8, w + i);
+    for (i = 0; i < 12; i++) if (cfg_buf[p + i] != w[i]) return "file changed/damaged";
+    return 0;
+}
+static u32 cfg_diff(int put)         /* values in cfg_buf that differ from the camera's; put: write those */
+{
+    u32 s1 = cfg_s1(), i = 0, sl = 0, id, p = sizeof(CFG_HEAD) - 1, c = 0;
+    for (; cfg_next(&i, &id); cfg_step(&i, &sl), p += 9) {
+        u32 v = (u32)hexv(cfg_buf + p + 6, 2);
+        if ((fw_set_get((void *)s1, id, sl) & 0xFF) == v) continue;
+        c++;
+        if (put) fw_set_put((void *)s1, id, v, sl);
+    }
+    return c;
+}
+static const char *cfg_save(const char *file)   /* write and read back */
+{
+    const char *op[4] = { "MED_fopen", file, "w", 0 };
+    const char *pu[3] = { "MED_fputs", 0, 0 };
     const char *cl[2] = { "MED_fclose", 0 };
-    u32 s1 = *(volatile u32 *)0x4126F8C8u, n, i, a, k, r;
-    const char *h = "# K1 settings block, bank ";
-    if (s1 < 0x41200000u || s1 >= 0x48000000u || (s1 & 3)) { dump_say("no settings object"); return; }
-    /* A new name without looking at the card: S1/S2 looked for a free number by reading the start of the
-     * existing file, and froze there (fw_readfile with a file larger than the buffer). Never do that. */
-    dump_n = (u8)(dump_n % 9 + 1);
-    n = dump_n;
-    name[8] = (char)('0' + n);
-    hexn((MS_NOW >> 6) & 0xFFFF, 4, name + 10);
-    if (fw_med_fopen(3, op) != 0) { dump_say("card error"); return; }
-    for (i = 0; h[i]; i++) l[i] = h[i];
-    i += num(sr_slot(), l + i); l[i] = 0;
-    fw_med_fputs(2, pu);
-    for (a = 0; a < SET_SIZE; ) {
-        for (i = 0, r = 0; r < 7 && a < SET_SIZE; r++, a += 64) {
-            if (r) l[i++] = '\n';
-            i += hexn(a, 4, l + i); l[i++] = ' ';
-            for (k = 0; k < 64 && a + k < SET_SIZE; k++) i += hexn(*(volatile u8 *)(s1 + 0x14 + a + k), 2, l + i);
-        }
-        l[i] = 0;
+    const char *e;
+    u32 n, a, k;
+    if (!cfg_mem()) return "no memory";
+    n = cfg_format(cfg_buf);
+    if (fw_med_fopen(3, op) != 0) return "card error";
+    /* MED_fputs takes < 0x400 bytes and ends the text with a line end itself: send whole lines, the last LF cut */
+    for (a = 0; a < n; a = k + 1) {
+        k = a + 900 < n ? a + 900 : n - 1;
+        while (cfg_buf[k] != '\n') k--;
+        cfg_buf[k] = 0;
+        pu[1] = cfg_buf + a;
         fw_med_fputs(2, pu);
         fw_dly_tsk(20);
     }
-    l[0] = '#'; l[1] = 'e'; l[2] = 'n'; l[3] = 'd'; l[4] = 0;
-    fw_med_fputs(2, pu);
     fw_med_fclose(1, cl);
-    dump_say("saved SD1_0000");
-    for (i = 0; i < 8; i++) dump_msg[6 + i] = name[6 + i];
+    e = cfg_load(file);
+    return e ? "card error" : cfg_diff(0) ? "changed meanwhile" : 0;
 }
-static void dump_poll(void)          /* from k1poll, every camera task running */
+static void cfg_press(u32 w)         /* w: 1 save, 2 restore, 3 undo. First OK asks, a second within 8 s does it */
 {
-    if (!dump_req || PWR_OFF) return;
-    if (dump_req == 1) { dump_req = 2; dump_at = (u16)(polls + 20); say("4", "DUMP: WAIT", "1"); return; }
-    if ((s16)(polls - dump_at) < 0) return;
+    char *m = cfg_msg[w - 1];
+    const char *e;
+    u32 t = MS_NOW - cfg_t, i;
+    if (cfg_arm == w && t < 400) return;          /* one dial turn may give several steps */
+    if (cfg_arm == w && t <= 8000) { cfg_arm = 0; cfg_put(m, "starting"); cfg_req = (u8)w; return; }
+    cfg_arm = 0;
+    if (!cfg_s1()) { cfg_put(m, "no settings object"); return; }
+    if (w == 1) cfg_put(m, "OK again to save");
+    else {
+        if ((e = cfg_load(w == 2 ? CFG_FILE : CFG_UNDO)) != 0) { cfg_put(m, e); return; }
+        if (!(i = cfg_diff(0))) { cfg_put(m, "no differences"); return; }
+        cfg_put(m + num(i, m), " differ: OK again");
+    }
+    cfg_arm = (u8)w; cfg_t = MS_NOW;
+}
+static void cfg_poll(void)           /* from k1poll, every camera task running */
+{
+    u32 w = cfg_req & 0x7F, i;
+    char *m, b[40];
+    const char *e;
+    if (!cfg_req || PWR_OFF) return;
+    if (!(cfg_req & 0x80)) { cfg_req |= 0x80; cfg_at = (u16)(polls + 20); say("4", "SETTINGS: WAIT", "1"); return; }
+    if ((s16)(polls - cfg_at) < 0) return;
     /* never while the camera may still write a picture (a DNG ended up empty that way) */
     if (GUI_MODE == 281 || (shot_seen && MS_NOW - shot_ms < 15000)) return;
-    dump_req = 0;
-    say("4", "DUMP: WRITING", "1");
-    dump_run();
-    say("4", dump_msg, "1");
-    ready_until = (u16)(polls + 50); if (!ready_until) ready_until = 1;
+    cfg_req = 0;
+    m = cfg_msg[w - 1];
+    say("4", w == 1 ? "SETTINGS: SAVING" : "SETTINGS: RESTORING", "1");
+    if (!cfg_s1()) e = "no settings object";
+    else if (w == 1) e = cfg_save(CFG_FILE);
+    else {
+        e = w == 2 ? cfg_save(CFG_UNDO) : 0;      /* the way back first; without it nothing is changed */
+        if (!e) e = cfg_load(w == 2 ? CFG_FILE : CFG_UNDO);
+    }
+    if (e) { cfg_put(m, e); i = cfg_put(b, "SETTINGS: "); cfg_put(b + i, e); }
+    else if (w == 1) { cfg_put(m, "saved"); cfg_put(b, "SETTINGS SAVED"); }
+    else {
+        i = num(cfg_diff(1), m); cfg_put(m + i, " restored");
+        cfg_put(b, "RESTORED - SWITCH OFF AND ON");
+    }
+    say("4", b, "1");
+    ready_until = (u16)(polls + 60); if (!ready_until) ready_until = 1;
 }
 /* event log K1\AFCAL.TXT (appended): "t_ms event mode a b" */
 static void cal_log(const char *ev, int a, int b)
@@ -1396,10 +1496,10 @@ static void ll_move(int d)
 
 /* menu model: tabs of items; an item is an id handled by change() / item_value() */
 static const char *const tab_name[4] = { "lens", "shooting", "af adjust", "config" };
-static const u8 tab_items[4][7] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_ISO, IT_ETTR, IT_ETS, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_DUMP, IT_NONE } };
-static const char *const item_name[21] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "max brighten", "ETTR settings", "max darken", "safety margin", "dump settings" };
+static const u8 tab_items[4][7] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_ISO, IT_ETTR, IT_ETS, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_SAVE, IT_REST, IT_UNDO, IT_NONE } };
+static const char *const item_name[23] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "max brighten", "ETTR settings", "max darken", "safety margin", "save settings", "restore settings", "undo restore" };
 #define KEYS_HELP "Hold Lock 1.5 s to open. Front dial: tab. Up/down: item. Rear dial or left/right: value. OK: run/confirm. Half-press, MENU, INFO or Lock close."
-static const char *const item_help[21] = {
+static const char *const item_help[23] = {
     "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
     "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
@@ -1418,7 +1518,9 @@ static const char *const item_help[21] = {
     "OK or right: max brighten, max darken and safety margin. MENU, INFO or Lock: back.",
     "How much darker than normal metering ETTR may go for highlights: -1 to -6 EV. Brighter highlights clip.",
     "Distance kept below raw clipping (0.1 to 1.0 EV). Light sources smaller than a metering cell (lamps, reflections) still clip.",
-    "Test: OK writes all camera settings (read only) to a new file K1\\SD1_xxxx.TXT. The menu closes; don't touch the camera until line 4 says saved. The file may hold your copyright name and Wi-Fi password." };
+    "Saves the camera's settings (Custom 1-24 and 26, buttons, dials, AF, display, language, dates ...; also U1-U5) to K1\\SETTINGS.TXT. OK twice; the menu closes and line 4 says when it is done.",
+    "Puts the saved settings back. OK shows how many differ, OK again restores. The present ones go to K1\\SETUNDO.TXT first. Switch off and on afterwards. Not AF Fine Adjustment, names, Wi-Fi.",
+    "Puts back the settings from before the last restore. OK shows how many differ, OK again does it. Switch off and on afterwards." };
 #define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -20: delete. OK twice: write. MENU, INFO, Lock: back; half-press: close."
 static const u8 es_items[4] = { IT_ETX, IT_ETDN, IT_ETMG, IT_NONE };
 static const u8 *cur_items(void) { return es_on ? es_items : tab_items[tab]; }
@@ -1488,7 +1590,7 @@ static void item_value(u32 id, char *t)
     case IT_ETDN: i = (u32)snum(et_bmin() / 256, t); t[i++] = ' '; t[i++] = 'E'; t[i++] = 'V'; break;
     case IT_ETMG: { u32 m = (u32)et_mtenth(); t[i++] = (char)('0' + m / 10); t[i++] = '.'; t[i++] = (char)('0' + m % 10); t[i++] = ' '; t[i++] = 'E'; t[i++] = 'V'; } break;
     case IT_ETS: t[i++] = '>'; break;
-    case IT_DUMP: { const char *v = dump_msg[0] ? dump_msg : ">"; while (v[i]) { t[i] = v[i]; i++; } } break;
+    case IT_SAVE: case IT_REST: case IT_UNDO: { const char *v = cfg_msg[id - IT_SAVE][0] ? cfg_msg[id - IT_SAVE] : ">"; while (v[i]) { t[i] = v[i]; i++; } } break;
     case IT_ETD:
         t[i++] = 'b'; i += (u32)snum(et_b, t + i); t[i++] = ' '; t[i++] = 'm'; t[i++] = 'x'; i += num(et_mx, t + i);
         t[i++] = ' '; t[i++] = 'c'; i += num(et_c, t + i); t[i++] = ' '; t[i++] = 'C'; i += num((u32)et_ceil, t + i);
@@ -1670,7 +1772,7 @@ static void run_menu(void)
         if (e & 0x10) break;
         if ((e & 0x20) && !rd) {           /* OK: runs an action row; on a value row it confirms and closes */
             u32 it = gfx_ok && nrows() ? cur_items()[row] : IT_NONE;
-            if (it == IT_CAL || it == IT_SET || it == IT_LL || it == IT_ETS || it == IT_DUMP) e |= 0x08; else break;
+            if (it == IT_CAL || it == IT_SET || it == IT_LL || it == IT_ETS || (it >= IT_SAVE && it <= IT_UNDO)) e |= 0x08; else break;
         }
         if (gfx_ok) {                      /* front dial: tab, up/down: item, rear dial or left/right: value */
             u32 n = nrows();
@@ -1680,7 +1782,7 @@ static void run_menu(void)
             else if (((e & 0x0C) || rd) && n) {
                 if (!rd) rd = (e & 0x08) ? 1 : -1;
                 sel = cur_items()[row];
-                { u8 was = cal_run; change(rd); if ((!was && cal_run) || dump_req) break; }   /* calibration or dump started: close the menu */
+                { u8 was = cal_run; change(rd); if ((!was && cal_run) || cfg_req) break; }   /* calibration or settings job started: close the menu */
                 gfx_draw();
             } else if (OSD1_SA != (u32)fb) gfx_show();   /* something put the camera's screen back */
             continue;
@@ -2357,7 +2459,7 @@ int k1poll(int argc, char **argv)
     polls++;
     if (!(polls & 31)) cal_refresh();
     if (GUI_MODE == 281) { shot_ms = MS_NOW; shot_seen = 1; }
-    dump_poll();
+    cfg_poll();
     if (state_dirty && (u16)(polls - dirty_at) >= 30) save_state();   /* ~3 s after the last change */
     if (!hooks_on) {
         last_gui = GUI_MODE;
