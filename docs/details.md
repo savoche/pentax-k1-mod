@@ -18,7 +18,14 @@
   inconsistent (random crashes when patching a running camera). Calls more than 32 MB away go through veneers written over the
   factory test command MED_utest (0x409A0544).
 - Patches are installed once the camera has started: at least ~8 s after loading, with the
-  status screen or Live View showing.
+  status screen or Live View showing. One patch per poll (~0.1 s); the lowest-ISO and USB patches go first.
+  Nothing installs while the mod menu is open. The *config* tab's patches row shows *waiting* / *installing* /
+  *installed* (or *stopped N* and the failing step).
+- The module may be split over MENU2…MENU9.BIN (header: part count, chunk size, payload checksum); damaged or
+  mixed-up parts give MENU_BAD_PARTS and nothing runs.
+- EXIF: the f-number and LensModel are filled in PEF, DNG and JPEG. JPEGs use their own value setter (0x404208C8),
+  which calls the base SetEntry directly at 0x404208D8, and the JPEG builder adds 0xA40C with a `bl` at 0x404210FC;
+  both are patched as well as the PEF/DNG paths.
 - They install with or without `K1\LENSES.TXT` (earlier builds installed none without a lens
   profile); every hook that uses the profile checks that one is selected. `STATE.TXT` is read either way.
 
