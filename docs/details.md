@@ -8,7 +8,8 @@
   (R_ARM_ABS32 only), cleans the caches and registers `k1poll` / `k1lens` (0x4065A67C).
 - `SYS_rcftb` and the firmware's file read (0x4065AAD0) read at most 0x6000 - 0x30 bytes, so the module
   and its reloc table are split: the first part follows the header in `MENU.BIN` (split at 0x5800),
-  `k1load` reads the rest from `K1\MENU2.BIN` straight into the heap block, then relocates and clears bss.
+  `k1load` reads the rest from `K1\MENU2.BIN` (and `MENU3.BIN` … when the module grows) straight into the
+  heap block, checks the payload checksum (`MENU_BAD_PARTS`), then relocates and clears bss.
 - **Code patches** (src/k1mod.c `patch_word`): the code region is mapped read-only. A read/write
   alias of the 1 MB section is mapped for the write, the caches are cleaned, the alias removed; the
   TLB, I-cache and branch predictor of both cores are invalidated by our handler for the unused

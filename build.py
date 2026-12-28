@@ -46,14 +46,22 @@ lsym = {l.split()[2]: int(l.split()[0], 16) for l in run('llvm-nm', 'loader.elf'
 assert lsym['k1_hdr'] - 0x48F00000 == len(ldr), (hex(lsym['k1_hdr']), len(ldr))
 payload = img + b''.join(struct.pack('<I', o) for o in rels)
 LIMIT = 0x6000 - 0x30                       # SYS_rcftb / readfile read at most size - 0x30 bytes
-n1 = min(len(payload), LIMIT - len(ldr) - 6 * 4 - len(cmds) - 4, int(os.environ.get('K1_N1', '0x5800'), 0))   # split at 0x5800 so both files are always used
-hdr = struct.pack('<6I', 0x4E4D314B, len(img), bss, len(rels), len(img), len(CMDS)) + cmds + struct.pack('<I', n1)
-out, out2 = ldr + hdr + payload[:n1], payload[n1:]
-assert len(out) <= LIMIT and len(out2) <= LIMIT, (len(out), len(out2))
-open(os.path.join(ROOT, 'card', 'K1', 'MENU.BIN'), 'wb').write(out)
-open(os.path.join(ROOT, 'card', 'K1', 'MENU2.BIN'), 'wb').write(out2)
-print('MENU.BIN', VER, len(out), '+ MENU2.BIN', len(out2), 'bytes; module', len(img), 'bss', bss, 'relocs', len(rels),
-      hashlib.sha256(out + out2).hexdigest())
+HDR = 6 * 4 + len(cmds) + 3 * 4
+n1 = min(len(payload), LIMIT - len(ldr) - HDR, int(os.environ.get('K1_N1', '0x5800'), 0))   # split at 0x5800 so MENU2 is always used
+CHUNK = int(os.environ.get('K1_CHUNK', str(LIMIT)), 0) & ~3
+def rol_sum(b):
+    s = 0
+    for (w,) in struct.iter_unpack('<I', b): s = ((((s << 5) | (s >> 27)) & 0xFFFFFFFF) + w) & 0xFFFFFFFF
+    return s
+hdr = struct.pack('<6I', 0x4E4D314B, len(img), bss, len(rels), len(img), len(CMDS)) + cmds + struct.pack('<3I', n1, CHUNK, rol_sum(payload))
+parts = [ldr + hdr + payload[:n1]] + [payload[i:i + CHUNK] for i in range(n1, len(payload), CHUNK)]
+assert len(parts) <= 9 and all(len(p) <= LIMIT for p in parts), [len(p) for p in parts]
+for f in os.listdir(os.path.join(ROOT, 'card', 'K1')):
+    if re.fullmatch(r'MENU\d?\.BIN', f): os.remove(os.path.join(ROOT, 'card', 'K1', f))
+for i, p in enumerate(parts):
+    open(os.path.join(ROOT, 'card', 'K1', 'MENU.BIN' if i == 0 else 'MENU%d.BIN' % (i + 1)), 'wb').write(p)
+print('MENU.BIN', VER, ' + '.join(str(len(p)) for p in parts), 'bytes in', len(parts), 'files; module', len(img), 'bss', bss,
+      'relocs', len(rels), hashlib.sha256(b''.join(parts)).hexdigest())
 
 if not os.environ.get('K1_CFLAGS'):
     import subprocess, sys

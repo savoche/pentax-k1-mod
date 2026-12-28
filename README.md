@@ -88,7 +88,7 @@ By hand:
    Open the card door, switch on: the camera switches itself off after about 2 s (flag saved).
    Switch off, close the door, delete the two files.
    Undo: the same with `setup/script-mode-off/00077970.562`.
-2. **Copy the `card` folder's contents** (`script\startup.ttl`, `K1\MENU.BIN`, `K1\MENU2.BIN`, `K1\FONT.BIN`,
+2. **Copy the `card` folder's contents** (`script\startup.ttl`, `K1\MENU.BIN`, `K1\MENU2.BIN` (and any further `K1\MENU<n>.BIN`), `K1\FONT.BIN`,
    `K1\CMD.TXT`, `K1\LENSES.TXT`, `K1\LENSNAME.TXT`) to the root of the card in slot 1, and edit `K1\LENSES.TXT`
    (`K1\LENSNAME.TXT` is optional: names for the saved lenses list).
 3. Switch on. After a few seconds the camera shows `MENU_LOADED` and `LENSES n`. The menu works

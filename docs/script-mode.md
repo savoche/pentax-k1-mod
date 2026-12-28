@@ -40,11 +40,12 @@ goto poll
 ## 3. The loader (`k1load`, `src/loader.c`, linked at 0x48F00000)
 - **`MENU.BIN` layout:** loader code, then a header, then the module image, then a relocation table.
   - Header: magic `K1MN`, image size, bss size, reloc count/offset, command count, up to 8 × {name[16], offset},
-    and n1 = how many payload bytes are in this file.
+    n1 = how many payload bytes are in this file, the chunk size of the other parts and a checksum of the payload.
 - **Steps:**
   1. Allocate a heap block through the firmware's script-system allocator (0x409045EC).
-  2. Copy the image there. The part beyond n1 is read from `K1\MENU2.BIN` with the firmware's file read
-     (0x4065AAD0), because of the 0x6000 limit.
+  2. Copy the image there. The part beyond n1 is read in chunks from `K1\MENU2.BIN`, `MENU3.BIN` …
+     `MENU9.BIN` with the firmware's file read (0x4065AAD0), because of the 0x6000 limit. A missing part
+     shows `MENU3_MISSING` etc.; a payload checksum mismatch (damaged or mixed-up files) `MENU_BAD_PARTS`.
   3. Apply the relocations. The module is linked at 0 with clang `-mno-movt --emit-relocs`, and only
      R_ARM_ABS32 relocations are allowed. No .data section is allowed; zero the bss.
   4. Clean the L1 D-cache by range (svc 12) and the PL310 L2 by range.
