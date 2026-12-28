@@ -18,7 +18,7 @@
   inconsistent (random crashes when patching a running camera). Calls more than 32 MB away go through veneers written over the
   factory test command MED_utest (0x409A0544).
 - Patches are installed once the camera has started: at least ~8 s after loading, with the
-  status screen or Live View showing. One patch per poll (~0.1 s); the lowest-ISO and USB patches go first.
+  status screen or Live View showing. One patch per poll (~0.1 s); the two screen-flip patches (steady progress bar), then lowest ISO and USB go first.
   Nothing installs while the mod menu is open. The *config* tab's patches row shows *waiting* / *installing* /
   *installed* (or *stopped N* and the failing step).
 - The module may be split over MENU2…MENU9.BIN (header: part count, chunk size, payload checksum); damaged or
@@ -153,9 +153,36 @@
 - Active with ETTR on, mode dial P/Sv/Tv/Av/TAv (1/5/7/6/14) and GUI mode 3 (still and movie LV). Half-press
   (and AE-L): b frozen; HETB only applies the frozen b. Small light sources (smaller than a cell) still clip.
 - No card writes from this path (a DNG once ended up 0 bytes when a diagnostic log was written during a save).
-  The LV text is written with `script_osd` from the poll for ~2 s when ETTR starts and after changes >= 1/3 EV
-  (a permanent text flickers against the LV redraws). The LV info itself is made of GUI text widgets
-  (0x405E19A8(lv, id), filled by 0x40692AE4); drawing into one of those is a possible later step.
+  The LV text is shown in the box described below.
+
+## Text box over the camera's screen
+
+ETTR's Live View text, the start-up progress bar and short messages use one 256×32 box at (24, 56).
+The camera composes its screen (OSD1, 720×480 RGBA) in several buffers and flips between them, so text
+drawn once with `script_osd` sits in one of them only and flickers, and clearing it leaves an empty strip.
+All flips of OSD1 end in the SA0 store 0x405525B4, reached from 0x405CB730 and 0x405CF45C; both go through
+`sa_wrap` (also used to keep the camera's screen hidden under the menu). It draws the box into the buffer
+just before it is shown (`ov_sync`); each poll does the same for the one on screen. The pixels under the box
+are kept per buffer (3 slots): a pixel still equal to what we drew is ours, anything else was redrawn by the
+camera and becomes the new background; they are put back when the box goes. Only the buffer on screen or about
+to be shown is touched. In Live View the progress bar waits until the two flip patches are in (the first two steps).
+
+## Backup of settings and AF adjustments
+
+- The settings object S1 = [0x4126F8C8]; its block is 0x4698 bytes at S1+0x14, with a second copy at [S1+0xC]
+  (0x4063B8C4, 0x4063B95C). Values are single bytes by id: ids from 0x1AE at block+0x2D0+id−0x1AE; lower ids per
+  mode bank at block+0x7F6+bank·0x58A+id, bank from slot and id by the table at 0x40CBE752 (slot 0 normal, 2-6 U1-U5).
+  Read 0x4063DA90(S1, id, slot), write 0x4063C0A0(S1, id, value, slot) (both copies, no range check).
+- `SETTINGS.TXT`: `K1SET1 251`, a line `id slot value` per value (hex; a fixed list of 92 ids), `SUM` + FNV-1a checksum.
+  Restore accepts only a file with exactly these ids and the right checksum and writes only values that differ.
+- `AFTUNE.TXT`: `K1AFT1 251` and 108 u16: C25 (0x18B) in slots 0 and 2-6, the Apply All value (S1+0x616), the lens count
+  (S1+0x618) and the 20 × 5 table (S1+0x61A). Restore replaces the table (0x4063DC80, 0x4063DC18, 0x4063D750) and then
+  notifies the AF as after a change in the saved lenses list.
+- `SETFULL.TXT`: the whole block as hex; written only, never read by the mod.
+- The menu stays on screen during the job, but the camera's paused tasks run. Nothing is written within 15 s of a
+  picture: a picture still being written to the card once ended up empty.
+- `fw_readfile` (0x4065AAD0) froze the camera when a file was larger than the buffer; the mod gives it 0x6030 bytes
+  (its own limit) for every file a user can edit.
 
 ## Card builder
 `docs/index.html` is made by `tools/mkbuilder.py` (run by build.py) from `tools/builder.html` and the

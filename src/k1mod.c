@@ -2663,6 +2663,7 @@ static void prog(void)
 {
     u32 a = (polls < INSTALL_POLLS ? polls : INSTALL_POLLS) + inst_step;
     if (GUI_MODE == 281 || PWR_OFF || !ov_alloc()) return;
+    if (GUI_MODE == 3 && inst_step < 2) { if (ov_on) ov_box(0, 0, -1); return; }   /* LV flips all the time: only once sa_wrap (the first two steps) is in */
     ov_box("K-1 MOD", 1, (int)udiv(a * 100, INSTALL_POLLS + NINST));
 }
 static void ready_msg(const char *e)

@@ -56,7 +56,7 @@
       <li><code>2_mod</code>: when updating, first delete the old <code>K1\MENU*.BIN</code> files on the card (a left-over part
         gives <code>MENU_BAD_PARTS</code>). Copy its contents (<code>script</code> and <code>K1</code>) to the card's root, edit
         <code>K1\LENSES.TXT</code> (and, optionally, <code>K1\LENSNAME.TXT</code>: names for the af adjust tab's saved lenses list), switch on.
-        The camera shows <code>MENU_LOADED</code>, and after 10-15 s <code>MOD READY</code>.</li>
+        A small box with a progress bar appears, and after 10-15 s <code>MOD READY</code>.</li>
       <li><code>3_uninstall</code>: script mode off, done the same way as step 1. Or just remove the
         <code>script</code> folder from the card.</li>
     </ol>
@@ -200,7 +200,7 @@ const README = `pentax-k1-mod ${VERSION} for the Pentax K-1 (Mark I), firmware 2
   Updating: first delete the old K1\\MENU*.BIN files on the card (left-over parts: MENU_BAD_PARTS).
   Copy the folders script and K1 to the card's root. Edit K1\\LENSES.TXT for your lenses.
   Optional: K1\\LENSNAME.TXT, names for the af adjust tab's saved lenses list.
-  Switch on: the camera shows MENU_LOADED and LENSES n, and after 10-15 s MOD READY.
+  Switch on: a small box with a progress bar appears, and after 10-15 s MOD READY.
   The mod's menu: hold Lock for 1.5 s. Front dial = tab, up/down = item,
   rear dial or left/right = value; OK = run/confirm; half-press, MENU, INFO or Lock closes it.
 

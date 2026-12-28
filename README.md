@@ -12,7 +12,7 @@ Sister project of [pentax-k3-mod](https://github.com/savoche/pentax-k3-mod) and
 ## What it looks like
 
 The mod's own menu on the rear screen (hold **Lock** for 1.5 s). Screenshots rendered from the
-menu's own drawing code; the calibration result, lens and ETTR values are example data.
+menu's own drawing code; the calibration result, lens values and the like are example data.
 
 | | |
 |---|---|
@@ -21,7 +21,9 @@ menu's own drawing code; the calibration result, lens and ETTR values are exampl
 | <img src="docs/images/menu_3_af_adjust.png" width="360" alt="AF adjust tab"> | <img src="docs/images/menu_3b_saved_lenses.png" width="360" alt="Saved lenses list"> |
 | AF fine-adjustment calibration | The camera's saved per-lens AF adjustments |
 | <img src="docs/images/menu_2b_ettr_settings.png" width="360" alt="ETTR settings page"> | <img src="docs/images/menu_4_config.png" width="360" alt="Config tab"> |
-| ETTR settings: max brighten, max darken, safety margin | Version, lens profiles, patch status, ETTR test values |
+| ETTR settings: max brighten, max darken, safety margin, text in Live View | Version, lens profiles, patch status, backup |
+| <img src="docs/images/menu_4b_backup.png" width="360" alt="Backup page"> | |
+| Backup: save and restore the camera's settings and AF adjustments | |
 
 To try it: open the [card builder](https://savoche.github.io/pentax-k1-mod/), drop Ricoh's K-1 2.51
 firmware download on it and follow the steps in the zip (see *Install* below).
@@ -37,17 +39,18 @@ firmware download on it and follow the steps in the zip (see *Install* below).
 | Blinking focus peaking | With Focus Peaking on (camera menu: Contrast Detection AF > Focus Peaking), the peaking in Live View blinks (about 0.5 s on, 0.5 s off), which makes the highlighted edges easier to see. *blink / steady* in the menu (steady = as stock). Idea from the K-3 II mod. | works |
 | AF fine-adjustment calibration | For AF lenses: measures how far the viewfinder AF is from the Live View (contrast AF) focus and suggests the AF Fine Adjustment value, allowing for the correction already in use. Tripod, flat target at about 50× the focal length, lens wide open, centre AF point. Menu tab *af adjust* → *calibrate* (OK starts it and closes the menu; when the calibration ends or is stopped, the menu opens again on this tab, on the *result* row). Each of 3 rounds: focus in Live View, AF/MF lever to MF, leave Live View, half-press (or AF button) 3 times; a beep confirms each press, 2 beeps end a round (going back to Live View starts the next one), 3 beeps the calibration (the last round ends after 3 presses). The menu then shows the result in steps and the spread; the *setting* row shows the value to write (a * marks values beyond the camera menu's ±10) and OK twice stores it in the camera's own AF Fine Adjustment as *Apply One* for the mounted lens, exactly as the camera menu does, and the AF uses it at once. Values up to ±20 are suggested and written (the camera keeps and uses them; its own menu shows them but edits only ±10, its keys just step such a value back toward 0). Use good light: dim light gave clearly wrong results. Steps are logged in `K1\AFCAL.TXT`. | works (FA 50, D FA 100 Macro; checked with photos) |
 | Saved lenses | Tab *af adjust* → *saved lenses* (OK or right) lists the camera's *Apply One* AF Fine Adjustment values (up to 20 lenses): lens codes, name and value; a bar marks the mounted lens. Up/down choose a lens, left/right or the rear dial change its value (±20), OK twice writes it, for **any** lens in the list, not only the mounted one, the same way the camera menu stores a value. Stepping below −20 shows *del*: OK twice then deletes that lens's entry (the camera itself can only *Reset Individual Settings*, i.e. all of them). MENU, INFO or Lock go back to the tab; a half-press closes the menu. Names: a built-in table of Pentax AF lenses, or your own in `K1\LENSNAME.TXT` (`series id name` per line, the two numbers the list shows; for third-party lenses). Logged in `K1\AFCAL.TXT`. | works |
-| ETTR (Live View) | Exposure to the right: the camera's own Live View metering is shifted so the brightest part of the scene sits just below raw clipping. Shooting tab *ETTR* off/on; *ETTR settings* (OK or right) opens a page with *max brighten* (+1 to +5 EV over normal metering, default +2), *max darken* (−1 to −6 EV, default −4) and *safety margin* (0.1 to 1.0 EV below raw clipping, default 0.5). Works with any metering mode, in P, Sv, Tv, Av and TAv (not M, B, X or USER) and in movie Live View; exposure compensation adds on top; AE-L and a held half-press freeze it. Live View shows *ETTR −1.3* (EV against normal metering) for ~2 s when it starts and after bigger changes. Light sources smaller than a metering cell (small lamps, reflections) can still clip. Live View only (not the viewfinder). | works |
+| ETTR (Live View) | Exposure to the right: the camera's own Live View metering is shifted so the brightest part of the scene sits just below raw clipping. Shooting tab *ETTR* off/on; *ETTR settings* (OK or right) opens a page with *max brighten* (+1 to +5 EV over normal metering, default +2), *max darken* (−1 to −6 EV, default −4) and *safety margin* (0.1 to 1.0 EV below raw clipping, default 0.5). Works with any metering mode, in P, Sv, Tv, Av and TAv (not M, B, X or USER) and in movie Live View; exposure compensation adds on top; AE-L and a held half-press freeze it. Live View shows a small box *ETTR −1.3* (EV against normal metering); *LV text* on the settings page: off, always, or for 2 s (default) or 5 s when ETTR starts and whenever its shift has moved by 1/3 EV or more. Light sources smaller than a metering cell (small lamps, reflections) can still clip. Live View only (not the viewfinder). | works |
+| Backup of settings and AF adjustments | Tab *config* → *backup* opens a page with two separate sets, each with *save*, *restore* and *undo*. **Settings** (`K1\SETTINGS.TXT`): Custom functions 1-24 and 26, buttons, e-dials, AF modes, metering, Auto ISO, RAW format, card slots, Live View and viewfinder displays, instant review, language, cities, date format and more, also of U1-U5. **AF adjust** (`K1\AFTUNE.TXT`): all lenses' AF Fine Adjustment, the *Apply All* value and Off / Apply All / Apply One; these belong to this body, don't use them on another one. OK asks, OK again does it; restore first shows how many values differ, and saves the present ones for *undo* (`SETUNDO.TXT`, `AFUNDO.TXT`). After restoring settings, switch off and on. A damaged or edited file is refused. **Not restored:** file and folder names, copyright, Wi-Fi/GPS, movie settings, Custom Image. *Save settings* therefore also writes `K1\SETFULL.TXT`, a complete copy of the settings memory for later; it may contain your copyright name and Wi-Fi password, so don't share it. Copy the files to your computer: a backup on the card only is lost when the card is formatted. Settings from another body: untested. | works |
 | Lowest ISO | Shooting tab *lowest ISO*: 100 (stock), 80 or 50. ISO 80 is the sensor's real lowest gain (measured: about 0.8× of ISO 100), so a little more highlight room. 70, 64 and 50 only add exposure at the ISO 80 gain (a pull: less highlight room), e.g. instead of an ND filter. Auto ISO keeps its 100 minimum. | works |
 | Focus zoom | Zooming in with the rear dial in **instant review and in playback** opens at the focus point instead of the centre: the AF frame for Live View pictures, the selected AF point for viewfinder pictures (Select and the expanded modes; Auto opens in the centre). Browsing to the next picture while zoomed opens that picture at its own focus point, unless you moved the view with the arrows: then the position is kept, for comparing pictures, until you zoom in again. On/off in the menu. Idea from the K-3 II mod. | works |
 
 The menu opens when you **hold Lock for 1.5 s** (Lock has no function of its own unless the rear dial
 is turned while it is held). It is a full-screen panel: the front dial switches tabs (lens, shooting,
-af adjust, config), up/down choose an item, the rear dial or left/right change its value, OK runs an action row (calibrate, write, saved lenses) or else confirms and closes, and a help
-text explains the selected item. The *config* tab shows the version, the number of lens profiles, the patch status (*waiting* for the first ~9 s after switching on, then *installing*, then *installed*; the install pauses while the menu is open, so give the camera ~15 s before opening it). The menu opens where it was left when the camera's *Save Menu Location* (Custom menu 4, item 23) is on, otherwise on the first tab. A half-press, MENU, INFO or Lock close it. The title shows the version
-(`K-1 MOD 0.8.7`). While the menu is open, Live View is paused and the status screen stays hidden under it (no flicker).
+af adjust, config), up/down choose an item, the rear dial or left/right change its value, OK runs an action row (calibrate, write, saved lenses, settings pages, backup) or else confirms and closes, and a help
+text explains the selected item. The *config* tab shows the version, the number of lens profiles, the patch status (*waiting* for the first ~9 s after switching on, then *installing*, then *installed*; the install pauses while the menu is open, so give the camera ~15 s before opening it) and the *backup* page. The menu opens where it was left when the camera's *Save Menu Location* (Custom menu 4, item 23) is on, otherwise on the first tab. A half-press, MENU, INFO or Lock close it. The title shows the version
+(`K-1 MOD 0.9`). While the menu is open, Live View is paused and the status screen stays hidden under it (no flicker).
 If the rear screen is dark (switched off with INFO or timed out), the menu switches it on and back off
-when it closes. Over Live View the menu may flicker now and then. It needs `K1\FONT.BIN` on the card; without it a plain text menu is used.
+when it closes. It needs `K1\FONT.BIN` on the card; without it a plain text menu is used.
 
 The camera records whether a lens without contacts is a K/M lens or an M42 lens (or none). The mod
 learns this from each picture: if the last picture shows an M42 lens with an `S` profile, or a K/M
@@ -95,12 +98,13 @@ By hand:
    `K1\CMD.TXT`, `K1\LENSES.TXT`, `K1\LENSNAME.TXT`) to the root of the card in slot 1, and edit `K1\LENSES.TXT`
    (`K1\LENSNAME.TXT` is optional: names for the saved lenses list). **When updating, delete the old
    `K1\MENU*.BIN` files first:** a left-over part from another version gives `MENU_BAD_PARTS`.
-3. Switch on. After a few seconds the camera shows `MENU_LOADED` and `LENSES n`. The menu works
-   from then on; the other features become active about 10-15 s after switch-on, once the camera
-   has finished starting: the camera then shows `MOD READY` for ~3 s (or `MOD: PATCHES STOPPED n`
-   if a patch could not be installed; the config tab's *patches* row tells more).
+3. Switch on. After a few seconds a small box with a progress bar (*K-1 MOD*) appears upper left on the
+   screen (in Live View only near the end). The menu works from then on; the other features become active
+   about 10-15 s after switch-on, once the camera has finished starting: the box then says
+   `MOD READY, n LENSES` for ~3 s (or `PATCHES STOPPED n` if a patch could not be installed; the config
+   tab's *patches* row tells more). Opening the menu pauses the installation.
 
-The mod writes `K1\STATE.TXT` (chosen lens, aperture, Av exposure, focus zoom, peaking, lowest ISO and ETTR settings). To stop using the mod,
+The mod writes `K1\STATE.TXT` (chosen lens, aperture, Av exposure, focus zoom, peaking, lowest ISO and ETTR settings), and the backup files when you save or restore. To stop using the mod,
 remove the `script` folder from the card (or switch script mode off).
 
 **USB:** with a running script the camera never noticed a USB cable; the mod fixes that once its patches are
