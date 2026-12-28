@@ -137,6 +137,9 @@ static const char *patch_word(u32 addr, u32 old, u32 neu)
 struct lens { char name[33]; u8 type; u16 fmax; u16 focal, zmin; };   /* fmax = F x 10; zoom: zmin-focal mm */
 static struct lens lenses[MAXLENS];
 static u32 nlens;
+#ifndef INSTALL_POLLS
+#define INSTALL_POLLS 80                 /* ~9 s after loading (patches row uses it too) */
+#endif
 static u32 last_gui;                 /* GUI mode at the last install poll (patches row) */
 static int lens_sel;            /* 0 = none, else index + 1 */
 #define cur_lens (lens_sel - 1)
@@ -1362,7 +1365,7 @@ static void item_value(u32 id, char *t)
     case IT_VER: { const char *v = "K-1 MOD " K1MOD_VERSION "  fw 2.51"; while (*v) t[i++] = *v++; } break;
     case IT_LP: i = num(nlens, t); { const char *v = " loaded"; while (*v) t[i++] = *v++; } break;
     case IT_PATCH: {        /* "installed  mf A/B sa N" (test counters) or "stopped N ERROR" */
-        const char *v = !hooks_on ? "not yet" : inst_err ? "stopped " : "installed";
+        const char *v = !hooks_on ? (polls < INSTALL_POLLS ? "waiting" : "installing") : inst_err ? "stopped " : "installed";
         while (*v) t[i++] = *v++;
         if (!hooks_on) {   /* why not yet: camera GUI mode seen by the install poll, polls, step */
             v = "  g "; while (*v) t[i++] = *v++; i += num(last_gui, t + i);
