@@ -97,6 +97,10 @@
 - Over Live View the menu first stops LV as the camera's own MENU does (0x405F7960(LVS), LVS =
   GuiApp *0x412221C8 + 0x164, LV state byte +0xC = 2 running), waits 300 ms, and restarts it after closing
   with 0x405F708C(LVS, 0, 0) if the camera is still on, in LV, and LV is still stopped.
+- Over the status screen: its redraws (e.g. a blinking warning) flip OSD1 with the SA0 store
+  0x405525B4(plane, address, index), reached only by tail branches at 0x405CB730 and 0x405CF45C. Both go
+  through `sa_wrap`: while the menu is shown, an OSD1 plane-0 flip keeps the menu buffer and only the
+  camera's address is remembered; closing the menu puts the latest one back.
 
 
 ## Blinking focus peaking

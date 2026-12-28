@@ -848,12 +848,31 @@ static void text_wrap(int x, int y, int w, const char *s, u32 c, int lines)
         y += fnt[1].ch + 2;
     }
 }
+static volatile u8 gfx_shown;   /* our buffer is on OSD1 (sa_wrap holds the camera's flips back) */
 static void gfx_show(void)
 {
     fw_dclean((u32)fb, SCR_W * SCR_H * 4);
     if (OSD1_SA != (u32)fb) { fb_old = OSD1_SA; OSD1_SA = (u32)fb; }
+    gfx_shown = 1;
 }
-static void gfx_hide(void) { if (fb_old && OSD1_SA == (u32)fb) OSD1_SA = fb_old; fb_old = 0; }
+static void gfx_hide(void) { gfx_shown = 0; if (fb_old && OSD1_SA == (u32)fb) OSD1_SA = fb_old; fb_old = 0; }
+
+/* ---- the camera's screen stays hidden under the menu ----
+ * The status screen redraws (e.g. a blinking exposure warning) by flipping OSD1 to its other buffer with
+ * the SA0 store 0x405525B4(plane, address, index), reached only by the tail branches at 0x405CB730 and
+ * 0x405CF45C. Those go through sa_wrap: while the menu is shown, an OSD1 plane-0 flip keeps our buffer
+ * on screen and only remembers the camera's address, which gfx_hide() puts back when the menu closes. */
+#define fw_sa_set ((void (*)(u8 *, u32, u32))0x405525B4)
+static u16 sa_held;               /* shown on the patches row: "sa N" */
+static void sa_wrap(u8 *plane, u32 addr, u32 idx)
+{
+    if (idx == 0 && gfx_shown && fb && (plane[4] << 14) + (plane[5] << 12) == 0x5000) {   /* 0x200C7000 = OSD1 */
+        fb_old = addr & ~7u;
+        sa_held++;
+        addr = (u32)fb;
+    }
+    fw_sa_set(plane, addr, idx);
+}
 
 #define GUI_MODE       (*(volatile u16 *)0x41225B6Cu)   /* mode manager 0x412221F0 + 0x397C */
 
@@ -1964,7 +1983,7 @@ static u32 pk_wrap(u32 a, u32 b, u32 c, u32 d)
     return r;
 }
 static u8 inst_step;
-#define NINST 28
+#define NINST 30
 static const char *install_step_tab(u32 n)
 {
     switch (n) {
@@ -2001,11 +2020,13 @@ static const char *install_step_tab(u32 n)
      * so a cable plugged in never switched to USB mode; the nop lets it fall into that check */
     case 26: return patch_word(0x406A7AA0, 0xEA00003Fu, 0xE1A00000u);
     case 27: return bl_patch(0x40697500, 0x405F8EC4u, (u32)&mf_close_stub);   /* MF frame follows the magnifier */
+    case 28: return call_patch(0x405CB730, b_to(0x405CB730, 0x405525B4u), (u32)&sa_wrap, 0);   /* status screen flips */
+    case 29: return call_patch(0x405CF45C, b_to(0x405CF45C, 0x405525B4u), (u32)&sa_wrap, 0);
     }
     return 0;
 }
 /* install order: lowest ISO and USB first (wanted right away, independent of the rest), then the others */
-static const u8 inst_order[NINST] = { 25, 26, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27 };
+static const u8 inst_order[NINST] = { 25, 26, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29 };
 static const char *install_step(u32 n) { return n < NINST ? install_step_tab(inst_order[n]) : 0; }
 
 static u16 warn_until;
