@@ -1432,12 +1432,31 @@ static void gfx_draw(void)
 #define fw_sc_ison  ((u32 (*)(u32))0x4064C3DC)
 #define fw_sc_on    ((void (*)(u32))0x4064CFC0)
 #define fw_sc_off   ((void (*)(u32, u32, u32))0x4064C428)
+/* ---- Live View under the menu ----
+ * Our menu pauses camera tasks; with LV running the picture kept updating under it (flicker). The stock
+ * MENU stops LV with 0x405F7960(LVS) and restarts it with 0x405F708C(LVS, 0, 0); LVS = GuiApp
+ * (*0x412221C8) + 0x164. We do the same around pause_camera() / resume_camera(). */
+#define fw_lv_stop    ((void (*)(void *))0x405F7960)
+#define fw_lv_start   ((void (*)(void *, u32, u32))0x405F708C)
+static int ram_obj(u32 p, u32 vt) { return (p & 0xF8000003u) == 0x40000000u && *(u32 *)p == vt; }
+static u8 *lv_service(void)
+{
+    u32 g = *(volatile u32 *)0x412221C8u, l;
+    if (!ram_obj(g, 0x40D6BEF4u)) return 0;          /* GuiApp */
+    l = *(volatile u32 *)(g + 0x164);
+    return ram_obj(l, 0x40D6FC58u) ? (u8 *)l : 0;
+}
 static void run_menu(void)
 {
     u32 sc = fw_sc_get(), woke = !fw_sc_ison(sc);
     u8 prev = 0x10, k, e, rep = 0, fp = 0, fr = 0, rp = 0, rr = 0;   /* wait for Lock release first */
     u16 idle = 0;
     int d;
+    u8 *lvs = 0;
+    if (GUI_MODE == 3 && (lvs = lv_service()) != 0) {
+        if (lvs[0xC] == 2) { fw_lv_stop(lvs); fw_dly_tsk(300); }   /* LV running: stop it first */
+        else lvs = 0;
+    }
     pause_camera();
     if (woke) { fw_sc_on(sc); fw_dly_tsk(200); }
     gfx_load();
@@ -1514,6 +1533,8 @@ static void run_menu(void)
     if (gfx_ok) gfx_hide(); else clear_lines();
     if (woke) fw_sc_off(sc, 0, 1);          /* back to dark, as before */
     resume_camera();
+    /* LV back on, unless the camera was switched off, left LV or restarted it itself */
+    if (lvs && !PWR_OFF && GUI_MODE == 3 && lv_service() == lvs && lvs[0xC] == 0 && lvs[0x23] == 0) fw_lv_start(lvs, 0, 0);
 }
 
 

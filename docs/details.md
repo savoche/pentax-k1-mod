@@ -94,6 +94,9 @@
 - Text: K1\FONT.BIN, two monospace fonts (13x27 and 10x21 px, 2 bits per pixel) made by
   tools/mkfont.py from DejaVu Sans Mono.
 - MENU.BIN is built with -Os: the card script loads it with a 24 KB limit.
+- Over Live View the menu first stops LV as the camera's own MENU does (0x405F7960(LVS), LVS =
+  GuiApp *0x412221C8 + 0x164, LV state byte +0xC = 2 running), waits 300 ms, and restarts it after closing
+  with 0x405F708C(LVS, 0, 0) if the camera is still on, in LV, and LV is still stopped.
 
 
 ## Blinking focus peaking
