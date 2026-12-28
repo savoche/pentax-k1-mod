@@ -51,6 +51,5 @@ int k1load(int argc, char **argv)
     fw_dclean((u32)p, h->size + h->bss);
     fw_l2range((u32)p, h->size + h->bss);
     for (i = 0; i < h->ncmd; i++) fw_addcmd(p + h->cmd[i].off, h->cmd[i].name);
-    say("MENU_LOADED");
     return 0;
 }

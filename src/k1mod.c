@@ -235,18 +235,16 @@ static void load_lenses(char *buf)
 
 static const char *exif_hook_install(void);
 static void load_state(void);
+static int cfg_mem(void);
+static char *cfg_buf;                /* 0x6030: fw_readfile must never get a buffer smaller than the file (froze) */
+static void prog(void);
 int k1lens(int argc, char **argv)
 {
-    char msg[16] = "LENSES ";
-    char *buf = fw_alloc(0x1030);
-    int n;
-    if (!buf) { say("4", "LENSES_NO_MEMORY", "1"); return -1; }
-    n = fw_readfile(argc > 1 ? argv[1] : "C:\\K1\\LENSES.TXT", buf, 0x1030);
-    if (n <= 0) { say("4", "LENSES_NOT_FOUND", "1"); load_state(); return -2; }   /* the patches install anyway */
-    load_lenses(buf);       /* the buffer is left allocated (small, once per power-on) */
+    int n = 0;
+    if (cfg_mem()) n = fw_readfile(argc > 1 ? argv[1] : "C:\\K1\\LENSES.TXT", cfg_buf, 0x6030);
+    if (n > 0) load_lenses(cfg_buf);     /* without it the patches install anyway */
     load_state();
-    num(nlens, msg + 7);
-    say("4", msg, "1");
+    prog();
     return 0;
 }
 
@@ -932,9 +930,10 @@ static void gfx_hide(void) { gfx_shown = 0; if (fb_old && OSD1_SA == (u32)fb) OS
  * Only the buffer on screen or about to be shown is touched: an older one may have been given back. */
 #define OV_X 24
 #define OV_Y 56
-#define OV_W 128                     /* multiple of 8: whole cache lines */
+#define OV_W 256                     /* multiple of 8: whole cache lines */
 #define OV_H 32
 #define OV_N 3
+#define OV_KEEP 2u                   /* box pixel: leave the camera's (alpha 0, never drawn) */
 struct ov { u32 buf, last[OV_W * OV_H], under[OV_W * OV_H]; };
 static struct ov *ov;                /* OV_N of them */
 static struct ov *ov_prev;           /* the one synced last = the screen before this one */
@@ -965,7 +964,7 @@ static void ov_sync(u32 buf)
             u32 c = p[x];
             if (pr && c == pr->last[k]) o->under[k] = pr->under[k];   /* our box, copied from the last screen (or the same) */
             else if (c != o->last[k]) o->under[k] = c;          /* the camera's: new background */
-            p[x] = o->last[k] = ov_on ? ov_img[k] : o->under[k];
+            p[x] = o->last[k] = ov_on && ov_img[k] != OV_KEEP ? ov_img[k] : o->under[k];
         }
         fw_dclean((u32)p, OV_W * 4);
     }
@@ -975,7 +974,10 @@ static void ov_sync(u32 buf)
 }
 static int ov_alloc(void)
 {
+    static u8 tried;
     if (ov) return 1;
+    if (tried) return 0;               /* no FONT.BIN: don't read the card at every poll */
+    tried = 1;
     gfx_load();
     if (!gfx_ok) return 0;
     ov_img = (u32 *)fw_pool_alloc(*(u32 *)0x412011C4u, OV_W * OV_H * 4 + OV_N * sizeof(struct ov) + 32, 0, 0);
@@ -983,13 +985,25 @@ static int ov_alloc(void)
     { struct ov *o = (struct ov *)(ov_img + OV_W * OV_H); u32 i; for (i = 0; i < OV_N; i++) o[i].buf = 0; ov = o; }
     return 1;
 }
-static int ov_text(const char *t)   /* t = 0: box away. Drawn in our menu buffer (not on screen now), then copied */
+/* the box: text in font f; bar >= 0: a progress bar (0..100) after it. t = 0: box away.
+ * Drawn in our menu buffer (not on screen now), then copied. 0 = not now, try again at the next poll */
+static int ov_box(const char *t, u32 f, int bar)
 {
     u32 x, y;
-    if (!ov || gfx_shown || ov_busy) return 0;       /* try again at the next poll */
+    int w;
+    if (!ov || gfx_shown || ov_busy) return 0;
     if (t) {
-        rect(0, 0, OV_W, OV_H, C_BG); frame(0, 0, OV_W, OV_H, C_DIM);
-        text(0, 6, 3, t, C_ACC, OV_W);
+        w = tlen(t) * fnt[f].cw + 11;
+        if (bar >= 0) w = OV_W;
+        if (w > OV_W) w = OV_W;
+        rect(0, 0, OV_W, OV_H, OV_KEEP);
+        rect(0, 0, w, OV_H, C_BG); frame(0, 0, w, OV_H, C_DIM);
+        x = (u32)text((int)f, 6, (OV_H - fnt[f].ch) / 2, t, C_ACC, OV_W);
+        if (bar >= 0) {
+            int bx = (int)x + 8, bw = OV_W - 8 - bx;
+            frame(bx, 10, bw, 12, C_DIM);
+            rect(bx + 2, 12, (int)udiv((u32)((bw - 4) * bar), 100), 8, C_ACC);
+        }
         ov_busy = 1;
         for (y = 0; y < OV_H; y++) for (x = 0; x < OV_W; x++) ov_img[y * OV_W + x] = fb[y * SCR_W + x];
         ov_busy = 0;
@@ -997,6 +1011,20 @@ static int ov_text(const char *t)   /* t = 0: box away. Drawn in our menu buffer
     ov_on = t != 0;
     ov_sync(OSD1_SA);
     return 1;
+}
+/* messages in the box, for n polls (~0.1 s); they go before the ETTR text */
+static u8 ov_msg;                    /* a message is (to be) shown */
+static u16 ov_until;
+static void ov_say(const char *t, u16 now, u32 n)
+{
+    if (!ov_alloc() || !ov_box(t, 1, -1)) return;
+    ov_msg = 1; ov_until = (u16)(now + n);
+}
+static void ov_tick(u16 now)
+{
+    if (!ov_msg) return;
+    if ((s16)(now - ov_until) < 0) ov_sync(OSD1_SA);
+    else if (ov_box(0, 0, -1)) ov_msg = 0;
 }
 static void sa_wrap(u8 *plane, u32 addr, u32 idx)
 {
@@ -1132,7 +1160,6 @@ static char cfg_msg[6][24];          /* menu values of save, restore, undo; the 
 static u8 cfg_arm;                   /* row asked once: 1 save, 2 restore, 3 undo; 4..6 the same for the AF values */
 static u32 cfg_t;
 static u8 cfg_req;                   /* job asked for: 1..6 */
-static char *cfg_buf;                /* 0x6030: fw_readfile must never get a buffer smaller than the file (froze) */
 static u32 cfg_put(char *o, const char *t) { u32 i = 0; while (t[i]) { o[i] = t[i]; i++; } o[i] = 0; return i; }
 static u32 hexn(u32 v, u32 n, char *o) { u32 i; for (i = 0; i < n; i++) o[i] = "0123456789ABCDEF"[(v >> (4 * (n - 1 - i))) & 15]; return n; }
 static int hexv(const char *p, u32 n)
@@ -1573,9 +1600,9 @@ static void ll_load(void)
 static void ll_open(void)
 {
     int n;
-    if (!ll_txt) ll_txt = (char *)fw_pool_alloc(*(u32 *)0x412011C4u, 0x830, 0, 0);
+    if (!ll_txt) ll_txt = (char *)fw_pool_alloc(*(u32 *)0x412011C4u, 0x6030, 0, 0);
     if ((u32)ll_txt < 0x40000000u) ll_txt = 0;
-    else if ((n = fw_readfile("C:\\K1\\LENSNAME.TXT", ll_txt, 0x830)) <= 0) ll_txt[0] = 0;
+    else if ((n = fw_readfile("C:\\K1\\LENSNAME.TXT", ll_txt, 0x6030)) <= 0) ll_txt[0] = 0;
     ll_on = 1; ll_st = 0; ll_top = 0;
     ll_load();
     if (ll_mnt) ll_sel = ll_mnt - 1;
@@ -2548,7 +2575,7 @@ __attribute__((naked, used)) static void et_stub_b(void)
                      "pop {r1, r2, r3, r12, lr}\n"
                      "bx lr\n");
 }
-static u8 et_shown, et_quiet, et_drawn, et_tried;
+static u8 et_shown, et_quiet, et_drawn;
 static s16 et_ann_b, et_val;
 static u16 et_osd_at;
 /* from k1poll: "ETTR -1.3" in a box in LV. et_tsel: always, or for 2 / 5 s when ETTR starts working and after
@@ -2559,8 +2586,9 @@ static void et_osd(void)
     u32 i = 0, a, m = (u32)et_tmode();
     int v, bb = et_b;
     const char *s = "ETTR ";
+    if (ov_msg) { et_drawn = 0; return; }       /* a message has the box */
     if (!(m && et_on && et_live && GUI_MODE == 3 && MS_NOW - et_t < 1000 && !cal_run)) {
-        if (et_drawn && ov_text(0)) et_drawn = 0;
+        if (et_drawn && ov_box(0, 0, -1)) et_drawn = 0;
         et_shown = 0;
         et_quiet = 0;                  /* announce again when it starts */
         return;
@@ -2568,8 +2596,8 @@ static void et_osd(void)
     if (!et_quiet || bb - et_ann_b >= 85 || et_ann_b - bb >= 85) { et_shown = 1; et_quiet = 1; et_ann_b = (s16)bb; et_osd_at = polls; }
     else if (m != 3 && et_shown && (u16)(polls - et_osd_at) >= (m == 1 ? 20 : 50)) et_shown = 0;
     if (m == 3) et_shown = 1;
-    if (!et_shown) { if (et_drawn && ov_text(0)) et_drawn = 0; return; }
-    if (!ov) { if (et_tried) return; et_tried = 1; if (!ov_alloc()) return; }
+    if (!et_shown) { if (et_drawn && ov_box(0, 0, -1)) et_drawn = 0; return; }
+    if (!ov_alloc()) return;
     a = (u32)(bb < 0 ? -bb : bb) * 10 + 128;
     a >>= 8;
     v = bb < 0 ? -(int)a : (int)a;
@@ -2578,7 +2606,7 @@ static void et_osd(void)
     b[i++] = v < 0 ? '-' : '+';
     i += num(udiv(a, 10), b + i); b[i++] = '.'; b[i++] = (char)('0' + (a - 10 * udiv(a, 10)));
     b[i] = 0;
-    if (ov_text(b)) { et_drawn = 1; et_val = (s16)v; }
+    if (ov_box(b, 0, -1)) { et_drawn = 1; et_val = (s16)v; }
 }
 #define NINST 34
 static const char *install_step_tab(u32 n)
@@ -2626,22 +2654,29 @@ static const char *install_step_tab(u32 n)
     }
     return 0;
 }
-/* install order: lowest ISO and USB first (wanted right away, independent of the rest), then the others */
-static const u8 inst_order[NINST] = { 25, 26, 0, 1, 31, 2, 3, 30, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29, 32, 33 };
+/* install order: the screen flips (steady progress box), then lowest ISO and USB (wanted right away, independent of the rest), then the others */
+static const u8 inst_order[NINST] = { 28, 29, 25, 26, 0, 1, 31, 2, 3, 30, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 32, 33 };
 static const char *install_step(u32 n) { return n < NINST ? install_step_tab(inst_order[n]) : 0; }
 
-static u16 warn_until, ready_until;
-static void ready_msg(const char *e)    /* start-up: patches done (~3 s, line 4 like MENU_LOADED / LENSES) */
+/* start-up: a progress bar from the module's start to the last patch, then a message for ~3 s */
+static void prog(void)
+{
+    u32 a = (polls < INSTALL_POLLS ? polls : INSTALL_POLLS) + inst_step;
+    if (GUI_MODE == 281 || PWR_OFF || !ov_alloc()) return;
+    ov_box("K-1 MOD", 1, (int)udiv(a * 100, INSTALL_POLLS + NINST));
+}
+static void ready_msg(const char *e)
 {
     char b[40];
-    u32 i = 0;
-    const char *s = e ? "MOD: PATCHES STOPPED " : "MOD READY";
-    while (*s) b[i++] = *s++;
-    if (e) i += num(inst_step, b + i);
-    b[i] = 0;
-    say("4", b, "1");
-    ready_until = (u16)(polls + 30);
-    if (!ready_until) ready_until = 1;
+    u32 i;
+    if (e) { i = cfg_put(b, "PATCHES STOPPED "); num(inst_step, b + i); }
+    else {
+        i = cfg_put(b, "MOD READY, ");
+        if (nlens) { i += num(nlens, b + i); cfg_put(b + i, nlens == 1 ? " LENS" : " LENSES"); }
+        else cfg_put(b + i, "NO LENSES");
+    }
+    ov_say(b, polls, e ? 100 : 30);
+    if (!ov) say("4", b, "1");           /* no FONT.BIN */
 }
 int k1poll(int argc, char **argv)
 {
@@ -2658,27 +2693,18 @@ int k1poll(int argc, char **argv)
         u32 i;
         for (i = 0; i < 10; i++) { if (polls >= 20) cal_step(); fw_dly_tsk(10); }   /* calibration needs no patches */
         if (polls >= 20 && GUI_MODE != 281 && GUI_MODE != 0 && !PWR_OFF && K_HOT) goto hot;   /* menu before the patches */
-        if (polls < INSTALL_POLLS || GUI_MODE == 281 || GUI_MODE == 0) return 0;
+        if (polls < INSTALL_POLLS || GUI_MODE == 281 || GUI_MODE == 0) { prog(); return 0; }
         e = install_step(inst_step);
         if (e) { msg = inst_err = e; hooks_on = 1; ready_msg(e); return 0; }
-        if (++inst_step >= NINST) { hooks_on = 1; set_sr_focal(); ready_msg(0); }
+        if (++inst_step >= NINST) { hooks_on = 1; set_sr_focal(); ready_msg(0); return 0; }
+        prog();
         return 0;
     }
-    if (mismatch_new) {                    /* warning on OSD line 2 for ~3 s */
+    if (mismatch_new) {
         mismatch_new = 0;
-        say("2", lenses[cur_lens].type == 'S' ? " LENS IS M42 - PROFILE S? " : " LENS IS K/M - PROFILE M? ", "1");
-        warn_until = (u16)(polls + 30);
+        ov_say(lenses[cur_lens].type == 'S' ? "LENS IS M42 - PROFILE S?" : "LENS IS K/M - PROFILE M?", polls, 30);
     }
-    if (ready_until && (u16)(polls - ready_until) < 0x8000) {
-        const char *av[4] = { "script_osdclr", "4", "4", 0 };
-        fw_osdclr(3, av);
-        ready_until = 0;
-    }
-    if (warn_until && polls == warn_until) {
-        const char *av[4] = { "script_osdclr", "2", "2", 0 };
-        fw_osdclr(3, av);
-        warn_until = 0;
-    }
+    ov_tick(polls);
     mf_poll();
     et_osd();
     if (hooks_on) {          /* ~100 ms of 10 ms steps, so no rear-dial click is missed */
