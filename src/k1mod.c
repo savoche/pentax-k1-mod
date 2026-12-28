@@ -137,6 +137,7 @@ static const char *patch_word(u32 addr, u32 old, u32 neu)
 struct lens { char name[33]; u8 type; u16 fmax; u16 focal, zmin; };   /* fmax = F x 10; zoom: zmin-focal mm */
 static struct lens lenses[MAXLENS];
 static u32 nlens;
+static u32 last_gui;                 /* GUI mode at the last install poll (patches row) */
 static int lens_sel;            /* 0 = none, else index + 1 */
 #define cur_lens (lens_sel - 1)
 static u16 cur_f;               /* F x 10 chosen in the menu */
@@ -1363,6 +1364,11 @@ static void item_value(u32 id, char *t)
     case IT_PATCH: {        /* "installed  mf A/B sa N" (test counters) or "stopped N ERROR" */
         const char *v = !hooks_on ? "not yet" : inst_err ? "stopped " : "installed";
         while (*v) t[i++] = *v++;
+        if (!hooks_on) {   /* why not yet: camera GUI mode seen by the install poll, polls, step */
+            v = "  g "; while (*v) t[i++] = *v++; i += num(last_gui, t + i);
+            v = " p "; while (*v) t[i++] = *v++; i += num(polls > 9999 ? 9999 : polls, t + i);
+            v = " s "; while (*v) t[i++] = *v++; i += num(inst_step, t + i);
+        }
         if (inst_err) { i += num(inst_step, t + i); t[i++] = ' '; v = inst_err; while (*v && i < 38) t[i++] = *v++; }
         else if (hooks_on) {
             v = "  mf "; while (*v) t[i++] = *v++;
@@ -2062,6 +2068,7 @@ int k1poll(int argc, char **argv)
     if (!(polls & 31)) cal_refresh();
     if (state_dirty && (u16)(polls - dirty_at) >= 30) save_state();   /* ~3 s after the last change */
     if (!hooks_on) {
+        last_gui = GUI_MODE;
         /* Install the patches only once the camera has finished starting (at least ~8 s after the
          * module was loaded, any screen but the start-up one), ONE patch per poll (~0.1 s apart). */
         const char *e;
