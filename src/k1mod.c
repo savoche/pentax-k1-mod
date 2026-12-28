@@ -267,6 +267,8 @@ static int et_bmax(void) { return 256 * (et_xsel >= 1 && et_xsel <= 5 ? et_xsel 
 static u8 et_dsel;    /* ETTR darkening limit in EV, 1..6 (0 = not set: 4); saved as "D4" */
 static u8 et_msel;    /* ETTR safety margin below raw clipping in 0.1 EV, 1..10 (0 = not set: 5); saved as "M5" */
 static int et_bmin(void) { return -256 * (et_dsel >= 1 && et_dsel <= 6 ? et_dsel : 4); }
+static u8 et_tsel;    /* ETTR text in LV: 1 off, 2 = 2 s, 3 = 5 s, 4 always (0 = not set: 2 s); saved as "T2" */
+static int et_tmode(void) { return et_tsel >= 1 && et_tsel <= 4 ? et_tsel - 1 : 1; }
 static int et_mtenth(void) { return et_msel >= 1 && et_msel <= 10 ? et_msel : 5; }
 static int et_target(void) { return 3425 - (et_mtenth() * 256 + 5) / 10; }   /* raw clip ~ grid 3425 (body H29) */
 static u8 state_dirty;
@@ -291,7 +293,8 @@ static void save_state(void)
     line[i++] = ' '; line[i++] = 'X'; line[i++] = (char)('0' + et_bmax() / 256);
     line[i++] = ' '; line[i++] = 'D'; line[i++] = (char)('0' - et_bmin() / 256);
     line[i++] = ' '; line[i++] = 'M'; i += num((u32)et_mtenth(), line + i);
-    while (i < 72) line[i++] = ' ';   /* "w" doesn't truncate: overwrite what an older, longer line left */
+    line[i++] = ' '; line[i++] = 'T'; line[i++] = (char)('1' + et_tmode());
+    while (i < 76) line[i++] = ' ';   /* "w" doesn't truncate: overwrite what an older, longer line left */
     line[i] = 0;
     if (fw_med_fopen(3, op) != 0) return;
     fw_med_fputs(2, pu);
@@ -323,7 +326,8 @@ static void load_state(void)   /* after load_lenses */
     if (q[0] == 'E' && (q[1] == '0' || q[1] == '1')) { et_on = q[1] == '1'; q += 2; while (*q == ' ') q++; }
     if (q[0] == 'X' && q[1] >= '1' && q[1] <= '5') { et_xsel = (u8)(q[1] - '0'); q += 2; while (*q == ' ') q++; }
     if (q[0] == 'D' && q[1] >= '1' && q[1] <= '6') { et_dsel = (u8)(q[1] - '0'); q += 2; while (*q == ' ') q++; }
-    if (q[0] == 'M' && is_digit(q[1])) { u32 v = (u32)(q[1] - '0'); if (is_digit(q[2])) v = v * 10 + (u32)(q[2] - '0'); if (v >= 1 && v <= 10) et_msel = (u8)v; }
+    if (q[0] == 'M' && is_digit(q[1])) { u32 v = (u32)(q[1] - '0'); if (is_digit(q[2])) v = v * 10 + (u32)(q[2] - '0'); if (v >= 1 && v <= 10) et_msel = (u8)v; while (is_digit(q[1])) q++; q++; while (*q == ' ') q++; }
+    if (q[0] == 'T' && q[1] >= '1' && q[1] <= '4') et_tsel = (u8)(q[1] - '0');
     *p = 0;
     while (p > nm && p[-1] == ' ') *--p = 0;
     for (i = 0; *nm && i < nlens; i++)
@@ -752,7 +756,7 @@ static const char *iso_apply(void)
     return e;
 }
 
-enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_ETTR, IT_ETD, IT_ETN, IT_ETX, IT_ETS, IT_ETDN, IT_ETMG, IT_SAVE, IT_REST, IT_UNDO, IT_AFSV, IT_AFRS, IT_AFUN, IT_BACK, IT_NONE };
+enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_ETTR, IT_ETD, IT_ETN, IT_ETX, IT_ETS, IT_ETDN, IT_ETMG, IT_SAVE, IT_REST, IT_UNDO, IT_AFSV, IT_AFRS, IT_AFUN, IT_BACK, IT_ETTX, IT_NONE };
 static void cfg_press(u32 w);
 static u8 es_on;      /* menu: a settings page is open: 1 ETTR, 2 backup */
 static u8 tab, row;
@@ -762,6 +766,7 @@ static void change(int d)
     if (sel == 13) {   /* IT_ETTR */ et_on = !et_on; et_reset(); mark_dirty(polls); return; }
     if (sel == IT_ETX) { int x = et_bmax() / 256 + (d > 0 ? 1 : -1); et_xsel = (u8)(x < 1 ? 5 : x > 5 ? 1 : x); mark_dirty(polls); return; }
     if (sel == IT_ETDN) { int x = -et_bmin() / 256 + (d > 0 ? -1 : 1); et_dsel = (u8)(x < 1 ? 6 : x > 6 ? 1 : x);   /* left: more negative */ mark_dirty(polls); return; }
+    if (sel == IT_ETTX) { int x = et_tmode() + (d > 0 ? 1 : 3); et_tsel = (u8)(x % 4 + 1); mark_dirty(polls); return; }
     if (sel == IT_ETMG) { int x = et_mtenth() + (d > 0 ? 1 : -1); et_msel = (u8)(x < 1 ? 10 : x > 10 ? 1 : x); mark_dirty(polls); return; }
     if (sel == IT_ETS) { if (d > 0) { es_on = 1; row = 0; } return; }
     if (sel == IT_BACK) { if (d > 0) { es_on = 2; row = 0; } return; }
@@ -919,12 +924,88 @@ static void gfx_hide(void) { gfx_shown = 0; if (fb_old && OSD1_SA == (u32)fb) OS
  * 0x405CF45C. Those go through sa_wrap: while the menu is shown, an OSD1 plane-0 flip keeps our buffer
  * on screen and only remembers the camera's address, which gfx_hide() puts back when the menu closes. */
 #define fw_sa_set ((void (*)(u8 *, u32, u32))0x405525B4)
+/* ---- small text box over the camera's own screen, without flicker ----
+ * The camera draws the next screen into another buffer and flips to it, so text written once (script_osd)
+ * comes and goes. The box is put into every buffer just before it is shown (sa_wrap) and into the one on
+ * screen at every poll. What was under it is kept per buffer and put back when the box goes. A pixel still
+ * equal to what we drew is ours; anything else was redrawn by the camera and is the new background.
+ * Only the buffer on screen or about to be shown is touched: an older one may have been given back. */
+#define OV_X 24
+#define OV_Y 56
+#define OV_W 128                     /* multiple of 8: whole cache lines */
+#define OV_H 32
+#define OV_N 3
+struct ov { u32 buf, last[OV_W * OV_H], under[OV_W * OV_H]; };
+static struct ov *ov;                /* OV_N of them */
+static struct ov *ov_prev;           /* the one synced last = the screen before this one */
+static u32 *ov_img;                  /* the box as it should look */
+static u8 ov_on, ov_next;
+static volatile u8 ov_busy;
+#define fw_ov_inv ((void (*)(u32, u32))0x4091CCD0)      /* svc 13: clean+invalidate */
+static void ov_sync(u32 buf)
+{
+    struct ov *o = 0, *pr = ov_prev;
+    u32 i, x, y, k;
+    if (!ov || ov_busy || buf < 0x40000000u || (buf & 7) || buf == (u32)fb) return;
+    ov_busy = 1;
+    for (i = 0; i < OV_N; i++) if (ov[i].buf == buf) o = &ov[i];
+    if (!o && !ov_on) { ov_busy = 0; return; }
+    if (!o) {
+        for (i = 0; i < OV_N; i++) if (!ov[i].buf) o = &ov[i];   /* a free one, else the oldest */
+        if (!o) { o = &ov[ov_next]; ov_next = (u8)(ov_next + 1 < OV_N ? ov_next + 1 : 0); }
+        if (pr == o) pr = 0;
+        o->buf = 0;
+        for (k = 0; k < OV_W * OV_H; k++) o->last[k] = o->under[k] = 1;       /* nothing of ours yet (alpha 0, never drawn) */
+    }
+    if (pr == o) pr = 0;
+    for (y = k = 0; y < OV_H; y++) {
+        u32 *p = (u32 *)buf + (OV_Y + y) * SCR_W + OV_X;
+        fw_ov_inv((u32)p, OV_W * 4);
+        for (x = 0; x < OV_W; x++, k++) {
+            u32 c = p[x];
+            if (pr && c == pr->last[k]) o->under[k] = pr->under[k];   /* our box, copied from the last screen (or the same) */
+            else if (c != o->last[k]) o->under[k] = c;          /* the camera's: new background */
+            p[x] = o->last[k] = ov_on ? ov_img[k] : o->under[k];
+        }
+        fw_dclean((u32)p, OV_W * 4);
+    }
+    o->buf = ov_on ? buf : 0;
+    ov_prev = o;
+    ov_busy = 0;
+}
+static int ov_alloc(void)
+{
+    if (ov) return 1;
+    gfx_load();
+    if (!gfx_ok) return 0;
+    ov_img = (u32 *)fw_pool_alloc(*(u32 *)0x412011C4u, OV_W * OV_H * 4 + OV_N * sizeof(struct ov) + 32, 0, 0);
+    if ((u32)ov_img < 0x40000000u) return 0;
+    { struct ov *o = (struct ov *)(ov_img + OV_W * OV_H); u32 i; for (i = 0; i < OV_N; i++) o[i].buf = 0; ov = o; }
+    return 1;
+}
+static int ov_text(const char *t)   /* t = 0: box away. Drawn in our menu buffer (not on screen now), then copied */
+{
+    u32 x, y;
+    if (!ov || gfx_shown || ov_busy) return 0;       /* try again at the next poll */
+    if (t) {
+        rect(0, 0, OV_W, OV_H, C_BG); frame(0, 0, OV_W, OV_H, C_DIM);
+        text(0, 6, 3, t, C_ACC, OV_W);
+        ov_busy = 1;
+        for (y = 0; y < OV_H; y++) for (x = 0; x < OV_W; x++) ov_img[y * OV_W + x] = fb[y * SCR_W + x];
+        ov_busy = 0;
+    }
+    ov_on = t != 0;
+    ov_sync(OSD1_SA);
+    return 1;
+}
 static void sa_wrap(u8 *plane, u32 addr, u32 idx)
 {
-    if (idx == 0 && gfx_shown && fb && (plane[4] << 14) + (plane[5] << 12) == 0x5000) {   /* 0x200C7000 = OSD1 */
-        fb_old = addr & ~7u;
-        sa_held++;
-        addr = (u32)fb;
+    if (idx == 0 && fb && (plane[4] << 14) + (plane[5] << 12) == 0x5000) {   /* 0x200C7000 = OSD1 */
+        if (gfx_shown) {
+            fb_old = addr & ~7u;
+            sa_held++;
+            addr = (u32)fb;
+        } else ov_sync(addr);
     }
     fw_sa_set(plane, addr, idx);
 }
@@ -1583,9 +1664,9 @@ static void ll_move(int d)
 /* menu model: tabs of items; an item is an id handled by change() / item_value() */
 static const char *const tab_name[4] = { "lens", "shooting", "af adjust", "config" };
 static const u8 tab_items[4][7] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_ISO, IT_ETTR, IT_ETS, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_BACK, IT_NONE } };
-static const char *const item_name[27] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "max brighten", "ETTR settings", "max darken", "safety margin", "save settings", "restore settings", "undo restore", "save af adjust", "restore af adjust", "undo af restore", "backup" };
+static const char *const item_name[28] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "max brighten", "ETTR settings", "max darken", "safety margin", "save settings", "restore settings", "undo restore", "save af adjust", "restore af adjust", "undo af restore", "backup", "LV text" };
 #define KEYS_HELP "Hold Lock 1.5 s to open. Front dial: tab. Up/down: item. Rear dial or left/right: value. OK: run/confirm. Half-press, MENU, INFO or Lock close."
-static const char *const item_help[27] = {
+static const char *const item_help[28] = {
     "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
     "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
@@ -1610,9 +1691,10 @@ static const char *const item_help[27] = {
     "Saves AF Fine Adjustment to K1\\AFTUNE.TXT: all lenses, the Apply All value and Off/All/One (also of U1-U5). OK twice. These values belong to this body: not for another camera.",
     "Puts the saved AF Fine Adjustment back; the camera's present list is replaced. OK shows how many differ, OK again restores. The present one goes to K1\\AFUNDO.TXT first. Only for this body.",
     "Puts back the AF Fine Adjustment from before the last restore. OK shows how many differ, OK again does it.",
-    "OK or right: save and restore the camera's settings and the AF Fine Adjustment on the card. MENU, INFO or Lock: back." };
+    "OK or right: save and restore the camera's settings and the AF Fine Adjustment on the card. MENU, INFO or Lock: back.",
+    "The ETTR value in Live View: off, always, or for 2 or 5 seconds when ETTR starts and when the shift has moved by 1/3 EV or more." };
 #define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -20: delete. OK twice: write. MENU, INFO, Lock: back; half-press: close."
-static const u8 es_items[4] = { IT_ETX, IT_ETDN, IT_ETMG, IT_NONE };
+static const u8 es_items[5] = { IT_ETX, IT_ETDN, IT_ETMG, IT_ETTX, IT_NONE };
 static const u8 bk_items[7] = { IT_SAVE, IT_REST, IT_UNDO, IT_AFSV, IT_AFRS, IT_AFUN, IT_NONE };
 static const u8 *cur_items(void) { return es_on == 2 ? bk_items : es_on ? es_items : tab_items[tab]; }
 static u32 nrows(void) { const u8 *it = cur_items(); u32 n = 0; while (n < 6 && it[n] != IT_NONE) n++; return n; }
@@ -1682,6 +1764,7 @@ static void item_value(u32 id, char *t)
     case IT_ETMG: { u32 m = (u32)et_mtenth(); t[i++] = (char)('0' + m / 10); t[i++] = '.'; t[i++] = (char)('0' + m % 10); t[i++] = ' '; t[i++] = 'E'; t[i++] = 'V'; } break;
     case IT_ETS: t[i++] = '>'; break;
     case IT_BACK: t[i++] = '>'; break;
+    case IT_ETTX: { static const char x[4][7] = { "off", "2 s", "5 s", "always" }; const char *v = x[et_tmode()]; while (v[i]) { t[i] = v[i]; i++; } } break;
     case IT_SAVE: case IT_REST: case IT_UNDO: case IT_AFSV: case IT_AFRS: case IT_AFUN: { const char *v = cfg_msg[id - IT_SAVE][0] ? cfg_msg[id - IT_SAVE] : ">"; while (v[i]) { t[i] = v[i]; i++; } } break;
     case IT_ETD:
         t[i++] = 'b'; i += (u32)snum(et_b, t + i); t[i++] = ' '; t[i++] = 'm'; t[i++] = 'x'; i += num(et_mx, t + i);
@@ -2465,36 +2548,37 @@ __attribute__((naked, used)) static void et_stub_b(void)
                      "pop {r1, r2, r3, r12, lr}\n"
                      "bx lr\n");
 }
-static u8 et_shown, et_quiet;
-static s16 et_ann_b;
+static u8 et_shown, et_quiet, et_drawn, et_tried;
+static s16 et_ann_b, et_val;
 static u16 et_osd_at;
-/* from k1poll: " ETTR -1.3 " on LV line 1 for ~2 s when ETTR starts working and after the shift has
- * moved by 1/3 EV or more since the last one shown; nothing otherwise (LV repaints that layer, so a
- * permanent text flickers) */
+/* from k1poll: "ETTR -1.3" in a box in LV. et_tsel: always, or for 2 / 5 s when ETTR starts working and after
+ * the shift has moved by 1/3 EV or more since it was last announced, or never. While shown it follows the shift. */
 static void et_osd(void)
 {
     char b[16];
-    u32 i = 0, a;
+    u32 i = 0, a, m = (u32)et_tmode();
     int v, bb = et_b;
-    const char *s = " ETTR ";
-    if (!(et_on && et_live && GUI_MODE == 3 && MS_NOW - et_t < 1000 && !cal_run)) {
-        if (et_shown) { const char *av[4] = { "script_osdclr", "1", "1", 0 }; fw_osdclr(3, av); et_shown = 0; }
+    const char *s = "ETTR ";
+    if (!(m && et_on && et_live && GUI_MODE == 3 && MS_NOW - et_t < 1000 && !cal_run)) {
+        if (et_drawn && ov_text(0)) et_drawn = 0;
+        et_shown = 0;
         et_quiet = 0;                  /* announce again when it starts */
         return;
     }
-    if (et_quiet && bb - et_ann_b < 85 && et_ann_b - bb < 85) {
-        if (et_shown && (u16)(polls - et_osd_at) >= 20) { const char *av[4] = { "script_osdclr", "1", "1", 0 }; fw_osdclr(3, av); et_shown = 0; }
-        return;
-    }
+    if (!et_quiet || bb - et_ann_b >= 85 || et_ann_b - bb >= 85) { et_shown = 1; et_quiet = 1; et_ann_b = (s16)bb; et_osd_at = polls; }
+    else if (m != 3 && et_shown && (u16)(polls - et_osd_at) >= (m == 1 ? 20 : 50)) et_shown = 0;
+    if (m == 3) et_shown = 1;
+    if (!et_shown) { if (et_drawn && ov_text(0)) et_drawn = 0; return; }
+    if (!ov) { if (et_tried) return; et_tried = 1; if (!ov_alloc()) return; }
     a = (u32)(bb < 0 ? -bb : bb) * 10 + 128;
     a >>= 8;
     v = bb < 0 ? -(int)a : (int)a;
+    if (et_drawn && v == et_val) { ov_sync(OSD1_SA); return; }     /* the camera may have drawn over it */
     while (*s) b[i++] = *s++;
     b[i++] = v < 0 ? '-' : '+';
     i += num(udiv(a, 10), b + i); b[i++] = '.'; b[i++] = (char)('0' + (a - 10 * udiv(a, 10)));
-    b[i++] = ' '; b[i] = 0;
-    say("1", b, 0);
-    et_shown = 1; et_quiet = 1; et_ann_b = (s16)bb; et_osd_at = polls;
+    b[i] = 0;
+    if (ov_text(b)) { et_drawn = 1; et_val = (s16)v; }
 }
 #define NINST 34
 static const char *install_step_tab(u32 n)
