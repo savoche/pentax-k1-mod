@@ -1023,7 +1023,7 @@ static void cal_beep(u32 n)          /* the rear screen is usually dark in the v
 /* ---- settings dump (test, read only) ----
  * The camera's whole settings block: 0x4698 bytes at S1+0x14 (size as in 0x4063B8C4 / 0x4063B95C).
  * Ids < 0x1AE: byte block+0x7F6+bank*0x58A+id; ids >= 0x1AE: byte block+0x2D0+id-0x1AE (getter 0x4063DA90).
- * One new file per dump, K1\SETDUMP1..9.TXT, 64 bytes per line. */
+ * One new file per dump, K1\SD<n>_<time>.TXT, 64 bytes per line. */
 #define SET_SIZE 0x4698u
 static u16 ready_until;              /* line 4 is cleared at this poll */
 static char dump_msg[24];            /* menu value, empty = ">" */
@@ -1031,24 +1031,27 @@ static u32 shot_ms;                  /* MS_NOW at the last capture seen, 0 = non
 static u8 shot_seen;
 static void dump_say(const char *v) { u32 i = 0; while (v[i] && i < 23) { dump_msg[i] = v[i]; i++; } dump_msg[i] = 0; }
 static u32 hexn(u32 v, u32 n, char *o) { u32 i; for (i = 0; i < n; i++) o[i] = "0123456789ABCDEF"[(v >> (4 * (n - 1 - i))) & 15]; return n; }
-/* S1 froze after the dump: it wrote 285 small lines from inside the menu, with the camera's GUI tasks
- * paused. Now OK only asks for it; the menu closes, and k1poll writes ~2 s later with every task running,
+/* OK only asks for the dump; the menu closes, and k1poll writes ~2 s later with every camera task running,
  * in ~40 blocks (MED_fputs takes < 0x400 bytes per call). Line 4 shows the stage. */
-static u8 dump_req;
+static u8 dump_req, dump_n;
 static u16 dump_at;
 static char dump_buf[0x3F0];
 static void dump_settings(void) { dump_req = 1; dump_say("starting ..."); }
 static void dump_run(void)
 {
-    char name[] = "C:\\K1\\SETDUMP1.TXT", probe[0x40], *l = dump_buf;
+    char name[] = "C:\\K1\\SD1_0000.TXT", *l = dump_buf;
     const char *op[4] = { "MED_fopen", name, "w", 0 };
     const char *pu[3] = { "MED_fputs", dump_buf, 0 };
     const char *cl[2] = { "MED_fclose", 0 };
     u32 s1 = *(volatile u32 *)0x4126F8C8u, n, i, a, k, r;
     const char *h = "# K1 settings block, bank ";
     if (s1 < 0x41200000u || s1 >= 0x48000000u || (s1 & 3)) { dump_say("no settings object"); return; }
-    for (n = 1; n <= 9; n++) { name[13] = (char)('0' + n); if (fw_readfile(name, probe, sizeof(probe)) <= 0) break; }
-    if (n > 9) { dump_say("9 files: delete some"); return; }
+    /* A new name without looking at the card: S1/S2 looked for a free number by reading the start of the
+     * existing file, and froze there (fw_readfile with a file larger than the buffer). Never do that. */
+    dump_n = (u8)(dump_n % 9 + 1);
+    n = dump_n;
+    name[8] = (char)('0' + n);
+    hexn((MS_NOW >> 6) & 0xFFFF, 4, name + 10);
     if (fw_med_fopen(3, op) != 0) { dump_say("card error"); return; }
     for (i = 0; h[i]; i++) l[i] = h[i];
     i += num(sr_slot(), l + i); l[i] = 0;
@@ -1066,7 +1069,8 @@ static void dump_run(void)
     l[0] = '#'; l[1] = 'e'; l[2] = 'n'; l[3] = 'd'; l[4] = 0;
     fw_med_fputs(2, pu);
     fw_med_fclose(1, cl);
-    dump_say("saved SETDUMP"); dump_msg[13] = (char)('0' + n); dump_msg[14] = 0;
+    dump_say("saved SD1_0000");
+    for (i = 0; i < 8; i++) dump_msg[6 + i] = name[6 + i];
 }
 static void dump_poll(void)          /* from k1poll, every camera task running */
 {
@@ -1414,7 +1418,7 @@ static const char *const item_help[21] = {
     "OK or right: max brighten, max darken and safety margin. MENU, INFO or Lock: back.",
     "How much darker than normal metering ETTR may go for highlights: -1 to -6 EV. Brighter highlights clip.",
     "Distance kept below raw clipping (0.1 to 1.0 EV). Light sources smaller than a metering cell (lamps, reflections) still clip.",
-    "Test: OK writes all camera settings (read only) to K1\\SETDUMP1.TXT, then 2, 3 ... The menu closes; don't touch the camera until line 4 says saved. The file may hold your copyright name and Wi-Fi password." };
+    "Test: OK writes all camera settings (read only) to a new file K1\\SD1_xxxx.TXT. The menu closes; don't touch the camera until line 4 says saved. The file may hold your copyright name and Wi-Fi password." };
 #define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -20: delete. OK twice: write. MENU, INFO, Lock: back; half-press: close."
 static const u8 es_items[4] = { IT_ETX, IT_ETDN, IT_ETMG, IT_NONE };
 static const u8 *cur_items(void) { return es_on ? es_items : tab_items[tab]; }
