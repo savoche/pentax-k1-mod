@@ -2030,18 +2030,34 @@ static void run_menu(void)
  * task (AESwitchDial) asks it every key report at 0x403DA08C; we wrap that call to remember the
  * answer. Our poll then turns rear-dial clicks into aperture steps while the answer is 0, the mode
  * dial is on Av or M, a S/M profile is selected and the GUI shows the status screen (mode 1) or LV (3).
+ * E-dial programming can put the aperture on the front dial instead (GetFrontDialControl 0x4062F2F0; setting
+ * 0xAD for Av: 2, 4, 5; 0xAE / 0xAF for TAv / M: 1). Then the front dial does it, while the camera has no job for
+ * it and the rear dial has its programmed one (not ISO, EV, AF mode ... with a button held).
  * Display: the status screen (0x4071F5E0, 0x4071BD20) and LV (0x40691400) ask "aperture known?"
  * 0x40620AE4 and "F x 10" 0x4062C9C0; with a S/M profile and no aperture from the camera our
  * wrappers answer yes / the menu value (only at those six call sites). */
 #define fw_rear_role   ((int (*)(void *))0x4062B924)
 #define fw_ap_known    ((int (*)(void *))0x40620AE4)
 #define fw_ap_f10      ((int (*)(void *))0x4062C9C0)
-static volatile int rear_role1;     /* last rear-dial job + 1 (0 = not seen yet) */
-#define rear_role (rear_role1 - 1)
+#define fw_front_role  ((int (*)(void *))0x4062F2F0)
+#define fw_exp_code    ((int (*)(void *, int))0x40620F78)       /* 3 TAv, 4 Av, 5 M (or 3 M, 5 TAv: same values) */
+#define fw_prog_av     ((int (*)(void *))0x4062B8CC)
+#define fw_prog_3      ((int (*)(void *))0x4062B8DC)
+#define fw_prog_5      ((int (*)(void *))0x4062B8EC)
+static volatile u8 ap_dial;          /* the dial that sets the aperture of a lens without A: 0 none now, 1 rear, 2 front */
+static volatile u8 ap_free;          /* no aperture job for the camera on that dial: lens without A */
 
 static int profile_sm(void) { return cur_lens >= 0 && cur_f && lenses[cur_lens].type != 'A'; }
 
-static int rear_role_wrap(void *h) { int r = fw_rear_role(h); rear_role1 = r + 1; return r; }
+static int rear_role_wrap(void *h)
+{
+    int r = fw_rear_role(h), c = fw_exp_code(h, 0), p, rest = -1;     /* rest: the rear dial's own job when the front has the aperture */
+    if (c == 4) { p = fw_prog_av(h); if (p == 2) rest = 4; else if (p == 4) rest = 3; else if (p == 5) rest = 0; }
+    else if (c == 3 || c == 5) { p = c == 3 ? fw_prog_3(h) : fw_prog_5(h); if (p == 1) rest = 2; }
+    if (rest < 0) { ap_free = r == 0; ap_dial = r == 0; }
+    else { p = fw_front_role(h) == 0; ap_free = (u8)p; ap_dial = p && (r == rest || r == 0) ? 2 : 0; }
+    return r;
+}
 /* "show an F-number?" at the status-screen (0x4071BDC0 cmp r6,#0) and LV (0x40691550 cmp r8,#0)
  * branches that pick F-- : replaced by bl to a stub that sets the flags from show_f(reg) */
 __attribute__((used)) static int show_f(int known) { return (!known && profile_sm()) ? 1 : known; }
@@ -2081,14 +2097,15 @@ static int ap_f10_wrap(void *h)
 
 
 /* rear-dial clicks outside our menu (called from k1poll, ~10 ms steps) */
-static u8 rd_prev, rd_run;
+static u8 rd_prev, rd_run, fd_prev, fd_run;
 static void rear_dial_step(void)
 {
-    int d = dial(KEYS[9], &rd_prev, &rd_run);
+    int d = dial(KEYS[9], &rd_prev, &rd_run), f = dial(KEYS[8], &fd_prev, &fd_run);
     if (GUI_MODE == 210 && (K_UP || K_DOWN || K_LEFT || K_RIGHT)) pz_moved = 1;   /* playback zoom */
     u8 md = KEYS[2] & 0x0F;
+    if (ap_dial == 2) d = f;
     if (!d) return;
-    if (!profile_sm() || rear_role != 0 || (md != 0x6 && md != 0xF)) return;
+    if (!profile_sm() || !ap_dial || (md != 0x6 && md != 0xF)) return;
     if (GUI_MODE != 1 && GUI_MODE != 3) return;
     cur_f = fstep(cur_f, d);
     mark_dirty(polls);
@@ -2354,7 +2371,7 @@ static int profile_mismatch(void)
 }
 static int av_full_active(void)
 {
-    return av_mode && (KEYS[2] & 0x0F) == 0x6 && rear_role == 0 && cur_lens >= 0 &&
+    return av_mode && (KEYS[2] & 0x0F) == 0x6 && ap_free && cur_lens >= 0 &&
            lenses[cur_lens].type == 'S' && cur_f > lenses[cur_lens].fmax && !profile_mismatch();
 }
 /* replaces the item-2 (shutter code) read inside 0x4062C7B4, which every screen's Tv field uses */

@@ -43,6 +43,9 @@
   (nothing) in Av/M with a lens without A position → our rear-dial step, when the GUI shows the
   status screen or Live View (mode id u16 at 0x41225B6C: 1 / 3). Step size from C1 EV Steps
   (setting via 0x40623680: 1 = 1/3, 0 = 1/2).
+- Aperture on the front dial: GetFrontDialControl 0x4062F2F0; both answer 0 instead of 1 (aperture) for a lens
+  without A. E-Dial Programming tells which dial it is: setting 0xAD (Av) = 2, 4 or 5, 0xAE / 0xAF (TAv, M) = 1 mean
+  front. Then front-dial clicks set the aperture and Av exposure stays on; the camera's settings are only read.
 - Display: "F-number known?" decisions at 0x406D8C6C (status screen), 0x40691550 (Live View),
   0x4071BDC0, 0x4071F67C, and the F x 10 calls next to them, answer with the dialled aperture.
 - EXIF: Exif-IFD SetEntry (vtable word 0x40D88F1C → 0x40460F80; the JPEG setter 0x404208C8 calls it with a bl at 0x404208D8, also wrapped) and MakerNote SetEntry
