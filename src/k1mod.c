@@ -747,7 +747,10 @@ static u32 zoom_steps(const struct lens *l, u16 *out)
 }
 
 static void cal_toggle(void);
+static void cal_target(void);
 static void cal_wr_press(void);
+static u8 gfx_ok;
+static u16 cal_mm, cal_ser, cal_id;  /* lens and focal length of the last calibration */
 static void ll_open(void);
 static void zl_open(void);
 static void oth_step(int d);
@@ -787,7 +790,7 @@ static void change(int d)
     if (sel == IT_BACK) { if (d > 0) { es_on = 2; row = 0; } return; }
     if (sel >= IT_SAVE && sel <= IT_AFUN) { if (d > 0) cfg_press(sel - IT_SAVE + 1); return; }
     if (sel == 12) { iso_min = (u8)((iso_min + 3 + (d > 0 ? 2 : 1)) % 3);   /* left: lower (100 > 80 > 50), right: higher */ mark_dirty(polls); if (hooks_on) { const char *e = iso_apply(); if (e) msg = e; } return; }
-    if (sel >= 5) { if (sel == 5) cal_toggle(); else if (sel == 7) cal_wr_press(); else if (sel == 11 && d > 0) ll_open();   /* IT_LL */ return; }   /* 8..10: config rows, read only */
+    if (sel >= 5) { if (sel == 5) cal_toggle(); else if (sel == 7) cal_target(); else if (sel == 11 && d > 0) ll_open();   /* IT_LL */ return; }   /* 8..10: config rows, read only */
     mark_dirty(polls);
     if (sel == 0) {
         int n = cur_lens + d;
@@ -841,7 +844,6 @@ static int dial(u8 raw, u8 *prev, u8 *run)
 struct font { u16 cw, ch, asc, first, count, rb; const u8 *g; };
 static struct font fnt[2];
 static u32 *fb, fb_old;
-static u8 gfx_ok;
 #define C_BG     0xFF1E1812u   /* dark slate */
 #define C_PANEL  0xFF2A221Au
 #define C_ACC    0xFF2080FFu   /* orange */
@@ -1089,6 +1091,7 @@ static u8 cal_lim;               /* suggestion clamped to -CAL_MAX..+CAL_MAX */
 static s16 cal_d;
 static u8 cal_rn;                /* rounds behind the result */
 static u8 goto_res;              /* one-shot: open the menu on the af adjust result row */
+static u8 afw_zoom;              /* write row: 1 = as a zoom point at the calibration's focal length, 0 = for the whole lens */
 static u8 afw_st;                /* write row: 0 idle, 1 asked to confirm, 2 written, 3 refused */
 static u32 afw_t;                /* time of the first press */
 static const char *afw_err;
@@ -1374,6 +1377,7 @@ static void cal_log(const char *ev, int a, int b)
     fw_med_fclose(1, cl);
 }
 static void cal_lens(void);
+static int zp_any(void);
 static void cal_finish(void)
 {
     char b[40];
@@ -1394,6 +1398,7 @@ static void cal_finish(void)
     cal_d = (s16)d; cal_spread = (s8)(mx - mn > 127 ? 127 : mx - mn); cal_sug = (s8)sg; cal_now_ = (s8)now;
     cal_rn = cal_nr; cal_have = 1; afw_st = 0;
     cal_lens();
+    afw_zoom = cal_mm && zp_any();        /* a zoom that has points already: another point */
     { const char *s = " AF CAL DONE: set "; while (*s) b[i++] = *s++; }
     i += (u32)snum(sg, b + i);
     { const char *s = " (menu) "; while (*s) b[i++] = *s++; }
@@ -1521,7 +1526,15 @@ static const char *af_store(int v, u32 menu)      /* v = the mounted lens's own 
     cal_log("applied", cal_applied(), cal_mode);
     return 0;
 }
-static const char *cal_write(void) { return af_store(cal_sug, 1); }
+static const char *cal_zoom(void);
+static void zl_lens(void);
+static int cal_same(void);
+static const char *cal_write(void)
+{
+    zl_lens();
+    if (!cal_same()) return "another lens is mounted";
+    return afw_zoom ? cal_zoom() : af_store(cal_sug, 1);
+}
 static void cal_wr_press(void)       /* first press asks, a second one within 5 s writes */
 {
     u32 t = MS_NOW - afw_t;
@@ -1531,6 +1544,12 @@ static void cal_wr_press(void)       /* first press asks, a second one within 5 
     afw_err = cal_write();
     afw_st = afw_err ? 3 : 2;
     if (afw_err) cal_log("refused", cal_sug, 0);
+}
+
+static void cal_target(void)         /* left/right: whole lens or zoom point (the text menu has only the first) */
+{
+    if (!gfx_ok) { cal_wr_press(); return; }
+    if (cal_have && !cal_run && cal_mm) { afw_zoom = !afw_zoom; afw_st = 0; }
 }
 
 /* ---- AF Fine Adjustment for save / restore (see cfg_*) ---- */
@@ -1600,7 +1619,6 @@ struct zpt { u16 ser, id, mm; s16 v; };
 static volatile u8 rm_try;          /* a computer tries values: zoom points rest */
 static struct zpt zp[ZP_MAX], zl;    /* zl: mounted lens: series, id, focal length; v unused */
 static u8 zp_n, zp_dirty, zp_fail, zl_act, zl_try;    /* zl_act: our value is in use */
-static u16 cal_mm, cal_ser, cal_id;  /* lens and focal length of the last calibration */
 static void zl_lens(void)
 {
     u32 info[0x24];
@@ -1623,6 +1641,40 @@ static u32 zp_list(u8 *ix)           /* the mounted lens's points, by focal leng
         ix[j] = (u8)i; n++;
     }
     return n;
+}
+static int zp_any(void) { u8 ix[ZP_LENS]; return zp_list(ix) != 0; }
+static int cal_same(void) { return cal_ser == zl.ser && cal_id == zl.id; }
+static int zl_near(u32 a, u32 b) { u32 d = a > b ? a - b : b - a; return d * 20 <= b; }    /* within 5 % */
+static int zp_put(int v)             /* a point for lens and focal length in zl; replaces one within 5 %. 0 = no room */
+{
+    u8 ix[ZP_LENS];
+    u32 n = zp_list(ix), i, k;
+    for (i = 0; i < n; i++) if (zl_near(zp[ix[i]].mm, zl.mm)) break;
+    if (i < n) k = ix[i];
+    else if (n >= ZP_LENS || zp_n >= ZP_MAX) return 0;
+    else k = zp_n++;
+    zp[k] = zl; zp[k].v = (s16)v;
+    zp_dirty = 1;
+    return 1;
+}
+static const char *cal_zoom(void)    /* the calibration's value as a zoom point, at the focal length it was done at (menu open) */
+{
+    u32 s1 = afa_s1();
+    u16 mm = zl.mm;
+    int ok;
+    if (!s1) return "camera not ready";
+    if (zl.ser < 3) return "no AF lens";
+    zl.mm = cal_mm; ok = zp_put(cal_sug); zl.mm = mm;
+    if (!ok) return "no room: delete a point";
+    cal_refresh();
+    if (cal_mode != 2) {              /* the points work with Apply One */
+        fw_set_put((void *)s1, 0x18B, 2, sr_slot());
+        resume_camera(); fw_af_apply(HELPER); pause_camera();
+        cal_refresh();
+    }
+    zl_try = 0;
+    cal_log("zoom", cal_mm, cal_sug);
+    return 0;
 }
 static int zp_value(int *v)          /* value for the mounted lens now; 0 = no points */
 {
@@ -1701,7 +1753,6 @@ static void zp_save(void)            /* always the same length: "w" doesn't trun
 /* the page: the mounted lens's points, then a row that adds one at the present focal length */
 static u8 zl_sel, zl_ask;            /* zl_ask: OK pressed once on a point (delete) */
 static u32 zl_t;
-static int zl_near(u32 a, u32 b) { u32 d = a > b ? a - b : b - a; return d * 20 <= b; }    /* within 5 % */
 static int zl_new(int *meas)         /* value for a new point: the calibration's, if done here, else the one in use */
 {
     *meas = cal_have && !cal_run && cal_ser == zl.ser && cal_id == zl.id && zl_near(cal_mm, zl.mm);
@@ -1894,7 +1945,7 @@ static const char *const item_help[32] = {
     "How Live View focus peaking (camera menu: Contrast Detection AF > Focus Peaking) shows edges: blinking or steady.",
     "OK starts and closes the menu. Tripod, flat target at 50x focal length, wide open, centre point. Per round: LV, focus, lever MF, leave LV, half-press 3x. 3 rounds; the last ends after 3 presses.",
     "How far the viewfinder AF is from the Live View focus, in Fine Adjustment steps, with the spread between rounds. Under 0.5 step: nothing to change. A spread over 1 step: repeat.",
-    "AF Fine Adjustment for the mounted lens: the value in use now. After a calibration the measured value: press OK twice to write it (Apply One, as the Custom menu does). * = beyond the camera menu's +-10: it works, but the menu's keys only step it toward 0.",
+    "The value in use now. After a calibration the measured one: left/right chooses whole lens (all focal lengths, in the camera) or, for a zoom, only this focal length (zoom point). OK twice saves. * = beyond the camera menu's +-10.",
     KEYS_HELP, KEYS_HELP, KEYS_HELP,
     "The camera's AF Fine Adjustment values per lens (Apply One, up to 20). OK or right: open the list, to change or delete the value of any lens in it.",
     "Lowest ISO the dial offers. 80 is the sensor's real floor (a little more highlight room). 50, 64, 70 add exposure without lower gain: like ISO 80 shot brighter, less highlight room. Auto ISO stays at 100+.",
@@ -1960,13 +2011,13 @@ static void item_value(u32 id, char *t)
             i += (u32)snum(cal_applied(), t); while (*v) t[i++] = *v++;
         } else if (afw_st == 3) { const char *v = afw_err; while (*v) t[i++] = *v++; }
         else {
-            const char *v = afw_st == 1 ? "OK again to write " : "";
-            while (*v) t[i++] = *v++;
+            i = cfg_put(t, afw_st == 1 ? "OK again: " : "");
             i += (u32)snum(cal_sug, t + i);
             if (cal_sug > 10 || cal_sug < -10) t[i++] = '*';
-            v = afw_st == 2 ? " (written)" : afw_st == 1 ? "" : " -> write (now ";
-            while (*v) t[i++] = *v++;
-            if (!afw_st) { i += (u32)snum(cal_applied(), t + i); t[i++] = ')'; }
+            if (afw_st == 2) i += cfg_put(t + i, " saved");
+            i += cfg_put(t + i, afw_zoom ? " at " : " whole lens");
+            if (afw_zoom) { i += num(cal_mm, t + i); i += cfg_put(t + i, " mm"); }
+            if (!afw_st) { i += cfg_put(t + i, " (now "); i += (u32)snum(cal_applied(), t + i); t[i++] = ')'; }
         }
         break;
     case IT_VER: { const char *v = "K-1 MOD " K1MOD_VERSION "  fw 2.51"; while (*v) t[i++] = *v++; } break;
@@ -2182,7 +2233,7 @@ static void run_menu(void)
         u32 s1 = *(volatile u32 *)0x4126F8C8u;
         if (zp_n) zl_lens();
         /* camera setting 0x189 "Save Menu Location" (Custom 4, item 23): 1 = save, 0 = reset (menu opens on the first tab) */
-        if (goto_res) { tab = 2; row = 1; goto_res = 0; }
+        if (goto_res) { tab = 2; row = cal_have ? 2 : 1; goto_res = 0; }
         else if (!(s1 >= 0x41200000u && s1 < 0x48000000u && !(s1 & 3) && (fw_getset(s1, 0x189, 0xFF) & 0xFF) == 1)) { tab = 0; row = 0; }
         gfx_draw();
     }
@@ -2215,7 +2266,8 @@ static void run_menu(void)
         if (e & 0x10) break;
         if ((e & 0x20) && !rd) {           /* OK: runs an action row; on a value row it confirms and closes */
             u32 it = gfx_ok && nrows() ? cur_items()[row] : IT_NONE;
-            if (it == IT_CAL || it == IT_SET || it == IT_LL || it == IT_ZOOM || it == IT_ETS || (it >= IT_SAVE && it <= IT_BACK)) e |= 0x08; else break;
+            if (it == IT_SET) { cal_wr_press(); gfx_draw(); continue; }
+            if (it == IT_CAL || it == IT_LL || it == IT_ZOOM || it == IT_ETS || (it >= IT_SAVE && it <= IT_BACK)) e |= 0x08; else break;
         }
         if (gfx_ok) {                      /* front dial: tab, up/down: item, rear dial or left/right: value */
             u32 n = nrows();
@@ -3020,11 +3072,7 @@ static u32 rm_zoom(u32 ord, int v)      /* zoom points of the mounted lens */
         for (i = k = 0; i < zp_n; i++) if (zp[i].ser != zl.ser || zp[i].id != zl.id) zp[k++] = zp[i];
         zp_n = (u8)k;
     } else {
-        for (i = 0; i < n; i++) if (zl_near(zp[ix[i]].mm, zl.mm)) break;
-        if (i < n) k = ix[i];
-        else if (n >= ZP_LENS || zp_n >= ZP_MAX) return 8;
-        else k = zp_n++;
-        zp[k] = zl; zp[k].v = (s16)v;
+        if (!zp_put(v)) return 8;
     }
     zp_dirty = 1; rm_try = 0; zl_try = 0;
     return 0;
