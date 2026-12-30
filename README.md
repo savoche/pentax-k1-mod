@@ -111,7 +111,13 @@ The mod writes `K1\STATE.TXT` (chosen lens, aperture, Av exposure, focus zoom, p
 remove the `script` folder from the card (or switch script mode off).
 
 **USB:** with a running script the camera never noticed a USB cable; the mod fixes that once its patches are
-installed (~15 s after switching on). A cable plugged in before that has to be plugged in again.
+installed (~15 s after switching on). **Switch on without the cable and plug it in after *MOD READY*.** With the cable in at
+switch-on (seen with USB Connection = PTP) the camera goes straight into USB mode and doesn't run the script, so the mod isn't
+loaded, also not after unplugging: switch off and on again without the cable.
+
+## Control from a computer
+
+[k1tether](https://github.com/savoche/k1tether) controls the K-1 over USB: Live View, settings, series and automatic AF Fine Adjustment.
 
 ## Build
 
