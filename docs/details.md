@@ -18,7 +18,7 @@
   inconsistent (random crashes when patching a running camera). Calls more than 32 MB away go through veneers written over the
   factory test command MED_utest (0x409A0544).
 - Patches are installed once the camera has started: at least ~8 s after loading, with the
-  status screen or Live View showing. One patch per poll (~0.1 s); the two screen-flip patches (steady progress bar), then lowest ISO and USB go first.
+  status screen or Live View showing. One patch per poll (~0.1 s); the two screen-flip patches (steady progress bar), then lowest ISO go first, the USB patch last (a cable plugged in earlier would interrupt the installation).
   Nothing installs while the mod menu is open. The *config* tab's patches row shows *waiting* / *installing* /
   *installed* (or *stopped N* and the failing step).
 - The module may be split over MENU2…MENU9.BIN (header: part count, chunk size, payload checksum); damaged or
@@ -251,3 +251,19 @@ key's sha256. Neither the firmware nor the key is in the page.
   series 3-8, ids < 256, 152 lenses, 2.75 KB), overridden by `K1\LENSNAME.TXT` (8.3 name: the long name was not found by the
   camera's file read in the emulator).
 - Menu row *lowest ISO* (100 / 80 / 50 = index 5 / 4 / 1) re-patches both sites at once (`iso_apply`, saved as `I<n>` in STATE.TXT). Body RAW test: gain at ISO 80 ≈ 0.84× of ISO 100 (real); at 70/64/50 it stays ≈ 0.8× (pull).
+
+## AF Fine Adjustment over USB (for k1tether)
+- No PTP operation of the camera reaches the AF adjustment: its setter (group handler 0x408892E0, order 0x16) belongs to
+  the other USB protocol. Vendor operation 0x900F (state, 143 words, handler 0x408E7B94) refuses parameters (0x405A66F4 → 0x2006).
+- Two calls are wrapped: 0x408E7ED0 (parameter check) and 0x408E7E1C (array writer 0x405A71BC). First parameter 0x4B314D4F:
+  order, value, order number; the last 16 of the 143 words carry the mod's answer. Any other call stays as stock.
+- Orders are done in `k1poll`: 1 try (0x405DD92C, only the AF processor's present value, not saved; the zoom points rest
+  meanwhile, for at most 10 s after the last state request), 2 store (Apply One, as the menu row), 3 back (0x4062687C),
+  4 zoom point at the present focal length (replaces one within 5 %), 5 delete the lens's zoom points, 6 read one.
+  AFZOOM.TXT is written 15 s after the last capture at the earliest. Refused during a capture, half-press or AF button.
+
+## USB mode (config tab, setting dial)
+- Setting 0x2B5 (global) = USB Connection: 0 MSC, 1 PTP, the only two values of the camera's menu item (0x409F3B70, values at
+  0x409F3B50). Read when USB starts, so with a cable in it has to be plugged in again.
+- 0x40681EC4(gui, event) does what the function dial's position says with the setting dial's clicks; its only call (0x406865F4) is
+  wrapped. Position code 0xF (0x4062F868; off) has no function there. The GUI task only counts the clicks, `k1poll` changes the setting.
