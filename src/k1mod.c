@@ -1915,7 +1915,7 @@ static const char *const item_help[32] = {
     "The ETTR value in Live View: off, always, or for 2 or 5 seconds when ETTR starts and when the shift has moved by 1/3 EV or more.",
     "For zooms: AF adjustment values at up to 6 focal lengths for the mounted lens, kept in K1\\AFZOOM.TXT. OK or right: open.",
     "The camera's Apply All value. With Apply One it is used for every lens that has no value of its own, also manual ones: a starting value for this body. It is not added to the saved lenses' values.",
-    "What the camera is on the USB cable, as in its own menu: MSC = card reader, PTP = tethering (k1tether). Used the next time the cable is plugged in.",
+    "What the camera is on the USB cable, as in its own menu: MSC = card reader, PTP = tethering (K-1 Mother). Used the next time the cable is plugged in.",
     "Setting dial with the function dial at the empty position: nothing (as stock), or USB mode: every click changes between MSC and PTP, whichever way it is turned.",
 };
 #define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -30: delete. OK twice: write. MENU, INFO, Lock: back; half-press: close."
@@ -2972,7 +2972,7 @@ static void wheel_poll(void)             /* every click changes over, whichever 
     ov_say(t, polls, 40);
 }
 
-/* ---- AF Fine Adjustment for a computer on the USB cable (k1tether) ----
+/* ---- AF Fine Adjustment for a computer on the USB cable (K-1 Mother) ----
  * The camera has no PTP operation for it. Its operation 0x900F (state, 143 words) refuses any parameter
  * (0x405A66F4, answer 0x2006); with our mark as the first one we accept it, take the order, and put our
  * numbers into the last 16 words of that one answer. Without the mark everything is as stock.

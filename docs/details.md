@@ -252,7 +252,7 @@ key's sha256. Neither the firmware nor the key is in the page.
   camera's file read in the emulator).
 - Menu row *lowest ISO* (100 / 80 / 50 = index 5 / 4 / 1) re-patches both sites at once (`iso_apply`, saved as `I<n>` in STATE.TXT). Body RAW test: gain at ISO 80 ≈ 0.84× of ISO 100 (real); at 70/64/50 it stays ≈ 0.8× (pull).
 
-## AF Fine Adjustment over USB (for k1tether)
+## AF Fine Adjustment over USB (for K-1 Mother)
 - No PTP operation of the camera reaches the AF adjustment: its setter (group handler 0x408892E0, order 0x16) belongs to
   the other USB protocol. Vendor operation 0x900F (state, 143 words, handler 0x408E7B94) refuses parameters (0x405A66F4 → 0x2006).
 - Two calls are wrapped: 0x408E7ED0 (parameter check) and 0x408E7E1C (array writer 0x405A71BC). First parameter 0x4B314D4F:
