@@ -747,7 +747,12 @@ static u32 zoom_steps(const struct lens *l, u16 *out)
 }
 
 static void cal_toggle(void);
+static u8 ac_auto, ac_se, ac_used; static s16 ac_val;     /* the last calibration was automatic; its error, rounds used, value (1/10 step) */
+static u32 ac_text(char *t);
+static u8 ac_st, ac_hand;            /* automatic calibration: step, 0 = not running; ac_hand: the way by hand is chosen */
 static void cal_target(void);
+static void cal_choose(void);
+static void ac_start(void);
 static void cal_wr_press(void);
 static u8 gfx_ok;
 static u16 cal_mm, cal_ser, cal_id;  /* lens and focal length of the last calibration */
@@ -790,7 +795,7 @@ static void change(int d)
     if (sel == IT_BACK) { if (d > 0) { es_on = 2; row = 0; } return; }
     if (sel >= IT_SAVE && sel <= IT_AFUN) { if (d > 0) cfg_press(sel - IT_SAVE + 1); return; }
     if (sel == 12) { iso_min = (u8)((iso_min + 3 + (d > 0 ? 2 : 1)) % 3);   /* left: lower (100 > 80 > 50), right: higher */ mark_dirty(polls); if (hooks_on) { const char *e = iso_apply(); if (e) msg = e; } return; }
-    if (sel >= 5) { if (sel == 5) cal_toggle(); else if (sel == 7) cal_target(); else if (sel == 11 && d > 0) ll_open();   /* IT_LL */ return; }   /* 8..10: config rows, read only */
+    if (sel >= 5) { if (sel == 5) cal_choose(); else if (sel == 7) cal_target(); else if (sel == 11 && d > 0) ll_open();   /* IT_LL */ return; }   /* 8..10: config rows, read only */
     mark_dirty(polls);
     if (sel == 0) {
         int n = cur_lens + d;
@@ -1396,7 +1401,7 @@ static void cal_finish(void)
     if (sg > CAL_MAX) sg = CAL_MAX;
     if (sg < -CAL_MAX) sg = -CAL_MAX;
     cal_d = (s16)d; cal_spread = (s8)(mx - mn > 127 ? 127 : mx - mn); cal_sug = (s8)sg; cal_now_ = (s8)now;
-    cal_rn = cal_nr; cal_have = 1; afw_st = 0;
+    cal_rn = cal_nr; cal_have = 1; ac_auto = 0; afw_st = 0;
     cal_lens();
     afw_zoom = cal_mm && zp_any();        /* a zoom that has points already: another point */
     { const char *s = " AF CAL DONE: set "; while (*s) b[i++] = *s++; }
@@ -1430,9 +1435,15 @@ static void cal_toggle(void)
     cal_log("start", cal_applied(), 0);
     cal_dirty = 1;
 }
+static void ac_step(void);
+static void sw_run(void);
+static int sw_can(void);
+static u8 *lv_service(void);
+static int ram_obj(u32 p, u32 vt);
 /* called every ~10 ms from k1poll */
 static void cal_step(void)
 {
+    if (ac_st) { ac_step(); return; }
     u32 m = GUI_MODE;
     if (cal_done && !--cal_done) cal_clear();
     if (!cal_run) return;
@@ -1546,6 +1557,7 @@ static void cal_wr_press(void)       /* first press asks, a second one within 5 
     if (afw_err) cal_log("refused", cal_sug, 0);
 }
 
+static void cal_choose(void) { if (gfx_ok && !cal_run) ac_hand = !ac_hand; else cal_toggle(); }
 static void cal_target(void)         /* left/right: whole lens or zoom point (the text menu has only the first) */
 {
     if (!gfx_ok) { cal_wr_press(); return; }
@@ -1697,7 +1709,7 @@ static void zp_poll(void)
 {
     u32 c = *(volatile u32 *)(HELPER + 0x18);
     int v;
-    if (rm_try || (!zp_n && !zl_act) || K_HALF || K_AFB || GUI_MODE == 281 || PWR_OFF || !afa_s1()) return;
+    if (ac_st || rm_try || (!zp_n && !zl_act) || K_HALF || K_AFB || GUI_MODE == 281 || PWR_OFF || !afa_s1()) return;
     { u16 mm = zl.mm; zl_lens(); if (zl.mm != mm) zl_try = 0; }
     cal_refresh();
     if (cal_mode == 2 && zp_value(&v)) {
@@ -1796,6 +1808,476 @@ static void zl_ok(void)
     zp[zp_n] = zl; zp[zp_n++].v = (s16)zl_new(&m); zp_dirty = 1;
     n = zp_list(ix);
     for (i = 0; i < n; i++) if (zp[ix[i]].mm == zl.mm) zl_sel = (u8)i;
+}
+
+/* ---- automatic calibration (AF lens, lever at AF) ----
+ * Per round: Live View, focus moved away, contrast AF, back to the viewfinder, the AF sensor's readings there: they say how
+ * many Fine Adjustment steps the viewfinder AF is off (2.45 per step). At least 6 rounds; rounds far from the middle one
+ * don't count; done when the average is sure to 0.4 step, or after 12. Nothing is stored: the result goes to the menu's
+ * setting row.
+ * The calls are those of the camera's own USB remote control (0x9011, 0xD035):
+ *  - 0x40413FE4(0x40413B38(), 6 / 0): the remote control's Live View (GUI mode 14) on / off;
+ *  - event 5 {w, h, x, y} to the camera controller 0x4048BE2C(): contrast AF; it answers our listener (+8) with 0x7000001
+ *    and 7 numbers; */
+#define fw_gm_obj  ((void *(*)(void))0x40413B38)
+#define fw_gm_go   ((u32 (*)(void *, u32))0x40413FE4)
+#define fw_cc      ((u32 *(*)(void))0x4048BE2C)
+#define fw_ev_ctor ((void (*)(u32 *))0x4061C804)
+#define fw_ev_id   ((void (*)(u32 *, u32))0x4061C834)
+#define fw_ev_n    ((void (*)(u32 *, u32))0x4061C844)
+#define fw_ev_arg  ((void (*)(u32 *, u32, u32))0x4061C8B4)
+#define fw_ev_dtor ((void (*)(u32 *))0x4061C81C)
+#define fw_res_ctor ((void (*)(u32 *))0x4061C934)
+#define fw_res_get ((u32 (*)(u32 *, u32))0x4061CA08)
+#define fw_res_dtor ((void (*)(u32 *))0x4061C944)
+#define fw_is_af   ((u32 (*)(u32))0x4062AE08)            /* only logged: was 0 in the viewfinder although the lever was at AF (?) */
+#define AC_MIN 6
+#define AC_MAX 12
+#define AC_LV 14                 /* GUI mode of the remote control's Live View: rear screen off, its own message */
+/* Lens series 8 and up have their own focus motor. (The firmware's test above is only right after a contrast AF with this
+ * lens: until then it still tells about the one of the contrast AF before.) No sweep there: contrast AF rounds. */
+#define SER_MOT 8
+static u8 ac_ok;                    /* the contrast AF says it has found the focus (result item 0; body: 0 in every round that went wrong) */
+static u8 ac_lost, ac_open;           /* rounds without focus; 1 = open the menu when done */
+static s16 ac_away;                 /* pulses away from focus before each contrast AF */
+static int ac_back;                 /* pulses back after a lost round */
+static int sw_rate;                 /* 1/10 step per 100 pulses, signed, as far as known */
+static u8 ac_r, ac_hit, ac_lis, ac_left, ac_bn;
+static u32 ac_t, ac_lv0, ac_lt;
+static int ac_ld;
+static u32 ac_res[2], ac_vt[4], ac_obj[1];
+static s16 ac_x[AC_MAX], ac_d[AC_MAX], ac_buf[64];      /* results in 1/10 step; medians; readings of a round */
+static u32 ac_cb(void *o, u32 code, u32 *res)     /* on the GUI's task: contrast AF has ended */
+{
+    (void)o; (void)res;
+    if (code == 0x7000001u) ac_hit = 1;
+    return 0;
+}
+static int ac_cdaf(void)
+{
+    u32 ev[4], *cc = fw_cc();
+    typedef u32 (*post)(u32 *, u32 *, u32 *);
+    if (ac_lis && MS_NOW - ac_lt > 30000) ac_lis = 0;
+    if (cc[2] || ac_lis) return 0;                 /* a computer controls the camera, or the last one never ended */
+    ac_vt[2] = (u32)&ac_cb; ac_obj[0] = (u32)ac_vt;
+    ac_hit = 0;
+    fw_res_ctor(ac_res);
+    fw_ev_ctor(ev); fw_ev_id(ev, 5); fw_ev_n(ev, 4);
+    fw_ev_arg(ev, 0, 0x30); fw_ev_arg(ev, 1, 0x30); fw_ev_arg(ev, 2, 360); fw_ev_arg(ev, 3, 240);
+    cc[2] = (u32)ac_obj; ac_lis = 1; ac_lt = MS_NOW;
+    ((post)((u32 *)cc[0])[3])(cc, ev, ac_res);
+    fw_ev_dtor(ev);
+    return 1;
+}
+static void ac_cdaf_end(void)
+{
+    u32 *cc = fw_cc();
+    if (!ac_lis) return;
+    if (ac_hit) { ac_ok = fw_res_get(ac_res, 0) != 0; if (!ac_ok) cal_log("autolv", 0, ac_lost); fw_res_dtor(ac_res); ac_lis = 0; }
+    if (cc[2] == (u32)ac_obj) cc[2] = 0;           /* not ended: usable again after 30 s */
+}
+/* The AF sensor goes on measuring by itself after Live View. (No viewfinder AF from here: ReleaseCheckService method 7
+ * (0x8006B, 1) sent twice took pictures and spoilt the next Live View.) */
+#define fw_cafs    (*(volatile u32 *)0x4124DD04u)       /* ContrastAfService */
+#define fw_lensmot ((u32 (*)(u32))0x405FC9F8)           /* lens with its own motor: the wait has no time limit there */
+/* Live View: focus by pulses and wait. As the USB focus command (0x404CFBFC) does it, but that one waits without a limit
+ * for the lens drive to be free, which froze the camera (D FA 28-105 at 28 mm, 300 pulses). 0 = the drive isn't free. */
+#define fw_flg_clr  ((u32 (*)(u32, u32))0x4065D620)
+#define fw_flg_set  ((u32 (*)(u32, u32))0x4065D5B8)
+#define fw_flg_wait ((u32 (*)(u32, u32, u32 *, int))0x4065D688)     /* 1 = came, 0 = time over */
+#define fw_ld_go    ((void (*)(u32, u32, u32, u32, u32, u32, u32, u32))0x404A2B68)
+#define fw_ld_step  ((void (*)(u32))0x404A2E24)
+#define fw_ld_stop  ((void (*)(u32, u32))0x404A05B8)
+static u32 sw_ok(u32 p);
+static int af_move(u32 c, int n)
+{
+    u32 o = *(volatile u32 *)(c + 0x70), k, mot;
+    volatile u8 *done = (volatile u8 *)(c + 0xBF15);
+    if (!sw_ok(o)) return 0;
+    ((void (*)(u32, u32))(*(u32 **)o)[6])(o, c + 4);
+    fw_flg_clr(o + 0x2C, 2); fw_flg_set(o + 0x2C, 1);
+    if (!fw_flg_wait(o + 0x2C, 2, 0, 3000)) { cal_log("moveblocked", n, 0); return 0; }
+    *done = 0;
+    fw_ld_go(o, (u32)(n < 0 ? -n : n), 4000, n < 0, *(volatile u32 *)(c + 0x3E60), 0, 0, 0);
+    mot = fw_lensmot(*(volatile u32 *)(c + 0x74));
+    for (k = 0; k < 15 && *done != 1; k++) { u32 j; for (j = 0; j < 10; j++) { fw_dly_tsk(10); if (mot) { fw_ld_step(o); if (*done == 1) break; } } }
+    if (*done != 1) cal_log("moveslow", n, (int)mot);
+    fw_ld_stop(o, 0);
+    fw_flg_set(o + 0x2C, 0x80);
+    return 1;
+}
+static int sdiv(int a, int b);
+static void ac_defocus(int n)                 /* so that the contrast AF really has to find the focus */
+{
+    u32 c = fw_cafs;
+    if (c < 0x41200000u || c >= 0x48000000u || (c & 3)) return;
+    if (zl.ser >= SER_MOT || fw_lensmot(*(volatile u32 *)(c + 0x74))) {      /* own motor: 40 pulses are ~30 steps on the D FA 28-105 at 105 mm, 3 at 28 mm */
+        int m = zl.mm && zl.mm < 60 ? 100 : 40;
+        n = n > m ? m : n < -m ? -m : n;
+        if (!ac_back) n = n < 0 ? -m : m;
+    }
+    af_move(c, n);
+}
+static void ac_next(u32 st) { ac_st = (u8)st; ac_t = MS_NOW; }
+static u32 tenths(int v, char *o, int sign)     /* 1/10 step -> "+7.2" */
+{
+    u32 i = 0, a = (u32)(v < 0 ? -v : v), q = udiv(a, 10);
+    if (sign) o[i++] = v < 0 ? '-' : '+';
+    i += num(q, o + i); o[i++] = '.'; o[i++] = (char)('0' + a - q * 10);
+    return i;
+}
+static u32 ac_text(char *t)                       /* "+7.2 (+-0.3)" */
+{
+    u32 i = tenths(ac_val, t, 1);
+    i += cfg_put(t + i, " (+-"); i += tenths(ac_se, t + i, 0); t[i++] = ')'; t[i] = 0;
+    return i;
+}
+static void ac_fit(void)                          /* ac_val, ac_se (error of the average), ac_used from the rounds so far */
+{
+    s16 b[AC_MAX];
+    u32 i, n = ac_r, k = 0, q = 0, e;
+    int med, lim, sum = 0;
+    for (i = 0; i < n; i++) b[i] = ac_x[i];
+    median(b, n);                                 /* sorts */
+    med = b[(n - 1) / 2] + b[n / 2]; med = med < 0 ? -(int)((u32)-med / 2) : med / 2;
+    for (i = 0; i < n; i++) b[i] = (s16)(ac_x[i] < med ? med - ac_x[i] : ac_x[i] - med);
+    lim = median(b, n) * 4; if (lim < 15) lim = 15;
+    for (i = 0; i < n; i++) { int d = ac_x[i] - med; if (d <= lim && d >= -lim) { sum += d; k++; } }
+    e = (u32)(sum < 0 ? -sum : sum); e = udiv(e * 2 + k, 2 * k);
+    ac_val = (s16)(med + (sum < 0 ? -(int)e : (int)e));
+    for (i = 0; i < n; i++) { int d = ac_x[i] - med; if (d <= lim && d >= -lim) { d = ac_x[i] - ac_val; q += (u32)(d * d); } }
+    ac_used = (u8)k;
+    ac_se = 99;
+    if (k > 1) for (e = 0; e < 99; e++) if (e * e * k * (k - 1) >= q) { ac_se = (u8)e; break; }
+}
+static void ac_leave(const char *t)               /* back to the viewfinder and the camera's own value */
+{
+    u32 k;
+    for (k = 0; k < 200 && ac_lis && !ac_hit && !PWR_OFF; k++) fw_dly_tsk(10);      /* a contrast AF under way ends first */
+    ac_cdaf_end();
+    for (k = 0; k < 80 && GUI_MODE != 1 && GUI_MODE != 3 && !PWR_OFF; k++) {      /* never stay in the remote Live View */
+        if (GUI_MODE == AC_LV && k % 20 == 0) fw_gm_go(fw_gm_obj(), 0);
+        fw_dly_tsk(100);
+    }
+    ac_st = 0; zl_try = 0;
+    fw_af_apply(HELPER);                          /* the zoom points follow in zp_poll */
+    ov_say(t, polls, 60);
+    fw_dly_tsk(500);
+    for (k = 0; k < ac_r; k++) cal_log("auto", ac_x[k], ac_d[k]);
+    cal_beep(3);
+}
+static void ac_start(void)
+{
+    ac_r = ac_lost = ac_open = 0; ac_back = sw_rate = 0; ac_away = 200;
+    cal_refresh(); cal_lens();                    /* lens and focal length of this calibration */
+    cal_have = 0; afw_st = 0;
+    cal_log("autolens", zl.ser, zl.id); cal_log("autostart", cal_applied(), zl.mm);
+    ac_next(1);
+}
+static void ac_say(void)                          /* "AF CAL 7: +7.2" */
+{
+    char t[26]; u32 i = cfg_put(t, "AF CAL ");
+    i += num((u32)ac_r + 1, t + i);
+    if (ac_r > 2) { t[i++] = ':'; t[i++] = ' '; i += tenths(ac_val, t + i, 1); }
+    t[i] = 0;
+    ov_say(t, polls, 60);
+}
+static void ac_round(void) { ac_say(); cal_beep(1); fw_gm_go(fw_gm_obj(), 6); ac_lv0 = 0; ac_next(2); }
+static void ac_finish(void)
+{
+    char t[30];
+    u32 e;
+    if (ac_se > 10 || ac_used * 3 < ac_r * 2) { ac_leave("AF CAL: NO CLEAR RESULT"); return; }
+    e = udiv((u32)(ac_val < 0 ? -ac_val : ac_val) + 5, 10);
+    cal_lim = e > CAL_MAX; if (cal_lim) e = CAL_MAX;
+    cal_sug = (s8)(ac_val < 0 ? -(int)e : (int)e);
+    ac_auto = 1; cal_have = 1; goto_res = 1;
+    afw_zoom = cal_mm && zp_any();                /* a zoom that has points already: another point */
+    ac_text(t + cfg_put(t, "AF CAL: "));
+    ac_leave(t);
+    cal_log("autoresult", ac_val, ac_se);
+    ac_open = 1; ac_t = MS_NOW;
+}
+/* The GUI mode passes through 0 and now and then 281 for ~0.1 s on the way into and out of Live View. (281 is the capture
+ * screen, too, but no picture comes from it here.) So every step waits for the mode it needs. */
+static void ac_step(void)                         /* every ~10 ms while it runs */
+{
+    u32 m = GUI_MODE, t = MS_NOW - ac_t;
+    int d;
+    if (PWR_OFF) { ac_cdaf_end(); ac_st = 0; return; }
+    if (ac_st > 1 && (K_HALF || K_AFB)) { cal_log("autokey", K_HALF, K_AFB); ac_leave("AF CAL STOPPED"); return; }
+    switch (ac_st) {
+    case 1:                                       /* the menu has closed */
+        if (t < 1500) return;
+        if (!hooks_on || (m != 1 && m != 3)) { if (t > 15000) ac_leave("AF CAL: WRONG SCREEN"); return; }
+        if (zl.ser < 3) { ac_leave("AF CAL: NOT AN AF LENS"); return; }
+        if (!fw_is_af((u32)HELPER)) { ac_leave("AF CAL: SET LEVER TO AF"); return; }
+        if (sw_can()) { sw_run(); return; }
+        ac_round(); return;
+    case 2:                                       /* Live View comes up */
+        if (m != AC_LV) { ac_lv0 = 0; if (t > 10000) ac_leave("AF CAL: NO LIVE VIEW"); return; }
+        if (!ac_lv0) ac_lv0 = MS_NOW | 1;
+        if (MS_NOW - ac_lv0 < 1300) return;
+        ac_defocus(ac_back ? ac_back : ac_r & 1 ? -ac_away : ac_away); ac_back = 0;
+        ac_next(3); return;
+    case 3:
+        if (t < 400) return;
+        if (!ac_cdaf()) { ac_leave("AF CAL: LV AF BUSY"); return; }
+        ac_next(4); return;
+    case 4:
+        if (!ac_hit) { if (t > 12000) ac_leave("AF CAL: LV AF NO ANSWER"); return; }
+        ac_cdaf_end(); ac_left = 0;
+        ac_next(5); return;
+    case 5:
+        if (t < 300) return;
+        if (!ac_left) { ac_left = 1; fw_gm_go(fw_gm_obj(), 0); return; }
+        if (m != 1) { if (t > 10000) ac_leave("AF CAL: LIVE VIEW STAYS"); return; }
+        ac_bn = 0; ac_ld = 0x7FFF;
+        ac_next(6); return;
+    case 6:                                       /* a changed reading is a new one */
+        if (m != 1) { ac_next(5); return; }       /* not quite back yet: ac_left stays, only waits */
+        if (a_defocus(&d) && d != ac_ld) { ac_ld = d; if (t >= 300 && ac_bn < 64) ac_buf[ac_bn++] = (s16)d; }
+        if (t < 1500) return;
+        if (ac_bn < 8) { if (t > 6000) ac_leave("AF CAL: NO AF READING"); return; }
+        zl_lens();
+        if (!cal_same() || !zl_near(cal_mm, zl.mm)) { ac_leave("AF CAL: LENS CHANGED"); return; }
+        d = median(ac_buf, ac_bn);
+        if (!ac_ok || d > 100 || d < -100) {      /* focus not found (100: 40 steps). Back towards it, again */
+            cal_log("autolost", d, GUI_MODE);
+            if (++ac_lost > 8) { ac_leave("AF CAL: LV AF FAILS"); return; }
+            if (d > 40 || d < -40) { int q = sw_rate < 0 ? -sw_rate : sw_rate; if (q < 900) q = 900;
+              ac_back = sdiv(d * 20000, 49 * q); if (sw_rate < 0) ac_back = -ac_back;
+              if (ac_back > 300) ac_back = 300;
+              if (ac_back < -300) ac_back = -300; }
+            ac_round(); return;
+        }
+        if (d > 200) d = 200;
+        if (d < -200) d = -200;
+        ac_d[ac_r] = (s16)d;
+        ac_x[ac_r++] = (s16)(cal_applied() * 10 - (d >= 0 ? (int)udiv((u32)d * 200 + 24, 49) : -(int)udiv((u32)-d * 200 + 24, 49)));    /* 2.45 units per step */
+        ac_fit();
+        if (ac_r >= AC_MAX || (ac_r >= AC_MIN && ac_se <= 4 && ac_used * 3 >= ac_r * 2)) { ac_finish(); return; }
+        ac_round(); return;
+    }
+}
+
+/* ---- focus sweep: the automatic calibration for lenses focused by the camera's motor ----
+ * Zoom lenses have play in the focus drive (55-300: ~110 pulses = 12 steps), so the place where the contrast AF stops isn't
+ * the sharpest one. Here focus goes in steps in one direction and stands still while the contrast is measured; the AF
+ * sensor, read before and after, tells which AF value belongs to which place. In 1/10 step: "value" of a place = the AF
+ * fine adjustment that would make the camera focus there. u: 1/10 step per 100 pulses towards larger values. */
+#define SW_N 24
+#define SW_FAST 225              /* u above this: the steps would be less than ~8 pulses, and those don't move the lens reliably
+                                  * (D FA 100 macro: ~900, moves of 1 and 2 pulses did nothing). Contrast AF rounds instead. */
+static u32 sw_s[SW_N];
+static const char *sw_err;
+static const char sw_nored[] = "AF CAL: NO AF READING", sw_fast[] = "fast drive or own motor: rounds";
+static int sw_key(void) { return PWR_OFF || K_HALF || K_AFB; }
+static int sw_wait(u32 ms) { for (; ms >= 10; ms -= 10) { if (sw_key()) return 0; fw_dly_tsk(10); } return !sw_key(); }
+static int sw_lv(int on)
+{
+    u32 k;
+    fw_gm_go(fw_gm_obj(), on ? 6 : 0);
+    for (k = 0; k < 1000 && GUI_MODE != (on ? AC_LV : 1); k++) if (!sw_wait(10)) return 0;
+    return k < 1000 && sw_wait(on ? 1300 : 400);
+}
+static int sdiv(int a, int b)                     /* rounded */
+{
+    u32 n = (u32)(a < 0 ? -a : a), d = (u32)(b < 0 ? -b : b), q = d ? udiv(n + d / 2, d) : 0;
+    return (a < 0) != (b < 0) ? -(int)q : (int)q;
+}
+static int sw_read(int *o)                        /* leaves Live View, reads the AF sensor for 1 s, comes back: value of this place */
+{
+    u32 k, n = 0; int d, l = 0x7FFF;
+    sw_err = "AF CAL STOPPED";
+    if (!sw_lv(0)) return 0;
+    for (k = 0; k < 100; k++) {
+        if (a_defocus(&d) && d != l) { l = d; if (n < 64 && d < 1000 && d > -1000) ac_buf[n++] = (s16)(cal_applied() * 10 - sdiv(d * 200, 49)); }
+        if (!sw_wait(10)) return 0;
+    }
+    if (n < 6) { sw_err = sw_nored; return 0; }
+    zl_lens();
+    if (!cal_same() || !zl_near(cal_mm, zl.mm)) { sw_err = "AF CAL: LENS CHANGED"; return 0; }
+    *o = median(ac_buf, n);
+    return sw_lv(1);
+}
+static u32 sw_ok(u32 p) { return p >= 0x41200000u && p < 0x48000000u && !(p & 3) ? p : 0; }
+/* contrast (horizontal) and brightness of up to 35 windows, as the USB remote control measures them: sets the windows up,
+ * waits for two frames. Only while Live View runs. */
+#define fw_af_meas ((u32 (*)(u32, u32 *, u32 *))0x404CFD00)
+#define fw_af_area ((void (*)(u32))0x4060FB40)          /* hands the AF area over; the remote control calls it first */
+/* the big live view service [0x412589C0 + 4] (not the GUI's one from lv_service()). 0 = usable, else what is wrong */
+static u32 sw_lvs(u32 c, u32 *o)
+{
+    u32 l = *(volatile u32 *)0x412589C4u; u8 *g = lv_service();
+    if (!g || g[0xC] != 2 || GUI_MODE != AC_LV) return 1;
+    if (!ram_obj(l, 0x40D6FB34u)) return 2;
+    if (*(volatile u32 *)(l + 0xDB5C) != c) return 3;
+    if (!sw_ok(*(volatile u32 *)(l + 0xDB2C)) || !sw_ok(*(volatile u32 *)(l + 0xDB50))) return 4;
+    if (*(volatile u8 *)(l + 0xDD74) >= 11) return 5;          /* the camera asserts on that */
+    *o = l;
+    return 0;
+}
+static int sw_meas(u32 c, u32 *h)                 /* average of 3, all windows */
+{
+    static u32 a[35], b[35]; u32 k, i, l, n;
+    sw_err = "AF CAL: NO CONTRAST VALUE";
+    if (sw_lvs(c, &l)) return 0;
+    fw_af_area(l);
+    n = *(volatile u16 *)(c + 0x90);
+    if (!*(volatile u32 *)(c + 0x7C) || !n || n > 35) return 0;
+    *h = 0;
+    for (k = 0; k < 3; k++) {
+        fw_af_meas(c, a, b);
+        for (i = 0; i < n; i++) *h += a[i] >> 2;
+        if (sw_key()) { sw_err = "AF CAL STOPPED"; return 0; }
+    }
+    return *h != 0;
+}
+static void sw_line(const char *t)
+{
+    const char *op[4] = { "MED_fopen", "C:\\K1\\ACSWEEP.TXT", "a", 0 };
+    const char *pu[3] = { "MED_fputs", t, 0 };
+    const char *cl[2] = { "MED_fclose", 0 };
+    if (fw_med_fopen(3, op) != 0) { op[2] = "w"; if (fw_med_fopen(3, op) != 0) return; }
+    fw_med_fputs(2, pu);
+    fw_med_fclose(1, cl);
+}
+static void sw_log(const char *a, u32 n, const int *v)
+{
+    static char t[440]; u32 i = cfg_put(t, a), k;
+    for (k = 0; k < n; k++) { t[i++] = ' '; if (v[k] < 0) t[i++] = '-'; i += num((u32)(v[k] < 0 ? -v[k] : v[k]), t + i); }
+    t[i++] = '\r'; t[i++] = '\n'; t[i] = 0;
+    sw_line(t);
+}
+static int sw_move(u32 c, int n)                 /* in parts: one order has a limit */
+{
+    while (n) { int m = n > 300 ? 300 : n < -300 ? -300 : n; if (!af_move(c, m)) { sw_err = "AF CAL: FOCUS BLOCKED"; return 0; } n -= m; }
+    return 1;
+}
+/* scale: back in parts until the lens has really moved twice (the first pulses only take up the play) */
+static int sw_scale(u32 c, int *v, int *u)
+{
+    int v0, a, b, n = 20, k, m, d, last = 0, moved = 0;
+    if (!sw_read(&v0)) return 0;
+    a = v0;
+    for (k = 0; k < 9; k++) {
+        if (!sw_move(c, -n)) return 0;
+        if (!sw_wait(100)) return 0;
+        if (!sw_read(&b)) { if (sw_err == sw_nored) sw_err = sw_fast; return 0; }      /* far out of focus */
+        { int g[3]; g[0] = -n; g[1] = b; g[2] = v0; sw_log("scale", 3, g); }
+        m = a > b ? a - b : b - a;
+        d = sdiv((a - b) * 100, n);
+        if (m >= 25 && (d < 0 ? -d : d) > (sw_rate < 0 ? -sw_rate : sw_rate)) sw_rate = d;
+        if (m >= 100 && sdiv(m * 100, n) > SW_FAST) { if (sw_move(c, n)) sw_err = sw_fast; return 0; }
+        /* twice the same way: a fast drive moves by some steps to and fro after small moves */
+        if (m >= 25 && (last < 0 ? -last : last) >= 10 && (last < 0) == (a < b)) { *u = sdiv((a - b) * 100, n); *v = b; return *u != 0; }
+        if (m >= 10) moved = 1;
+        if (m >= 10 && !(last && (last < 0) != (a < b))) { n = sdiv(n * 50, m); if (n < 10) n = 10; if (n > 200) n = 200; } else n = n < 60 ? 2 * n : 120;
+        last = a - b; a = b;
+    }
+    sw_err = moved ? sw_fast : "AF CAL: FOCUS STUCK";
+    return 0;
+}
+/* centre of the part of the curve above 40 % of its height, in 1/100 place; 0: no peak; -1 - k: cut off at an
+ * end, highest at place k. *w: half its width */
+static int sw_peak(int *w)
+{
+    u32 k, m = 0, lo = 0xFFFFFFFFu, hi = 0, t, a, b, q = 0, s = 0;
+    for (k = 0; k < SW_N; k++) { if (sw_s[k] < lo) lo = sw_s[k]; if (sw_s[k] > hi) { hi = sw_s[k]; m = k; } }
+    if (hi - lo < hi / 50) return 0;                          /* less than 2 % */
+    t = lo + (hi - lo) / 5 * 2;
+    for (a = m; a && sw_s[a - 1] > t; a--) ;
+    for (b = m; b + 1 < SW_N && sw_s[b + 1] > t; b++) ;
+    if (!a || b + 1 >= SW_N) return -(int)m - 1;              /* cut off at an end */
+    if (b - a < 2) return 0;
+    for (k = a; k <= b; k++) { u32 x = udiv(sw_s[k] - t, (hi - t) / 1000 + 1); s += x; q += x * (k - a); }
+    *w = (int)(b - a) * 50 + 50;
+    return (int)(a * 100 + udiv(q * 100 + s / 2, s));
+}
+static const char *sw_go(void)
+{
+    u32 c = fw_cafs, k, l;
+    int v, u, vs, cen, half = 210, play = -1, g, n, st, v1, p, w, i, stood, tr = 0;
+    if (!sw_lv(1)) return "AF CAL: NO LIVE VIEW";
+    if (!ac_cdaf()) return "AF CAL: LV AF BUSY";
+    for (k = 0; k < 1200 && !ac_hit; k++) if (!sw_wait(10)) return "AF CAL STOPPED";
+    ac_cdaf_end();
+    if (k >= 1200) return "AF CAL: LV AF NO ANSWER";
+    if (!sw_wait(300)) return "AF CAL STOPPED";
+    if (fw_lensmot(*(volatile u32 *)(c + 0x74))) return sw_fast;
+    if ((i = (int)sw_lvs(c, &l)) != 0) { sw_log("check", 1, &i); return "AF CAL: CHECK FAILED"; }
+    if (!sw_read(&cen) || !sw_scale(c, &v, &u)) return sw_err;
+    if (u > SW_FAST || u < -SW_FAST) return sw_fast;
+    while (tr++ < 7) {
+        /* to the start, "half" before the centre (in the direction of positive pulses), play taken up */
+        i = u < 0 ? -1 : 1;
+        vs = cen - i * half;
+        g = play < 0 ? sdiv(12000, u * i) : play + sdiv(3000, u * i);
+        if (g > 140 && play < 0) g = 140;
+        if (g < 10) g = 10;
+        stood = vs - sdiv(g * u, 100);
+        if (!sw_move(c, sdiv((vs - v) * 100, u) - g)) return sw_err;
+        if (!sw_wait(60)) return "AF CAL STOPPED";
+        if (!sw_move(c, g)) return sw_err;
+        for (k = 0; ; k++) {
+            if (!sw_wait(100) || !sw_read(&v)) return sw_err;
+            if (play < 0) {                                   /* the way it hasn't moved is the play */
+                n = sdiv((v - stood) * 100, u);
+                if (n < sdiv(1000, u * i) && k < 4) { if (!sw_move(c, g < 100 ? g : 100)) return sw_err; g += g < 100 ? g : 100; continue; }
+                play = n < g ? g - n : 0;
+            }
+            n = sdiv((vs - v) * 100, u);                      /* pulses still to the start */
+            if (n < sdiv(2000, u * i) || k >= 6) break;
+            if (!sw_move(c, n)) return sw_err;
+        }
+        n = sdiv((cen + i * half - v) * 100, u);
+        st = sdiv(n, SW_N - 1);
+        { int q[6]; q[0] = cen; q[1] = half; q[2] = u; q[3] = play; q[4] = v; q[5] = st; sw_log("sweep: centre half u play start step", 6, q); }
+        if (st < 7) return sw_fast;
+        for (k = 0; k < SW_N; k++) {
+            if (k && !sw_move(c, st)) return sw_err;
+            if (!sw_wait(60) || !sw_meas(c, &sw_s[k])) return sw_err;
+        }
+        if (!sw_read(&v1)) return sw_err;
+        n = sdiv((v1 - v) * 100, st * (SW_N - 1));
+        sw_log("h", SW_N, (int *)sw_s);
+        p = sw_peak(&w);
+        { int q[4]; q[0] = v1; q[1] = n; q[2] = p; q[3] = w = p > 0 ? w : 0; sw_log("end u peak width", 4, q); }
+        if (sdiv(n * 10, u) < 6 || sdiv(n * 10, u) > 15) return "AF CAL: UNEVEN DRIVE";
+        u = n; i = v; v = v1;
+        if (p == 0) return "AF CAL: NO CLEAR PEAK";
+        if (p < 0) { cen = i + sdiv((-1 - p) * (v1 - i), SW_N - 1); continue; }      /* again around the highest place */
+        cen = i + sdiv(p * (v1 - i), (SW_N - 1) * 100);
+        half = sdiv(w * 2 * (v1 > i ? v1 - i : i - v1), (SW_N - 1) * 100);
+        if (half < 60) half = 60;
+        n = sdiv((u < 0 ? -u : u) * 92, 100); if (half < n) half = n;      /* steps of 8 pulses or more */
+        if (half > 210) half = 210;
+        ac_d[ac_r] = 0; ac_x[ac_r++] = (s16)cen;
+        ac_fit();
+        if (ac_se < 2) ac_se = 2;                             /* two like values are luck */
+        if (ac_r >= 5 || (ac_r >= 3 && ac_se <= 4 && ac_used >= 3)) return 0;
+        ac_say();
+    }
+    return "AF CAL: NO CLEAR PEAK";
+}
+static int sw_can(void)                           /* lens focused by the camera's motor */
+{
+    u32 c = fw_cafs;
+    return sw_ok(c) && zl.ser < SER_MOT;
+}
+static void sw_run(void)                          /* in one go, about 80 s; everything else of the mod waits */
+{
+    const char *t; u32 k;
+    ac_say(); cal_beep(1);
+    { int v[4]; v[0] = zl.ser; v[1] = zl.id; v[2] = zl.mm; v[3] = cal_applied(); sw_log("lens", 4, v); }
+    t = sw_go();
+    if (t == sw_fast && (GUI_MODE != AC_LV || sw_lv(0))) { sw_line(t); sw_line("\r\n");
+        k = (u32)(sw_rate < 0 ? -sw_rate : sw_rate); if (k < 300) k = 300;
+        ac_away = (s16)udiv(15000, k); if (ac_away < 15) ac_away = 15;      /* ~15 steps; 200 pulses are 180 steps on the 100 macro */
+        ac_round(); return;
+    }
+    if (t) { sw_line(t); sw_line("\r\n"); ac_leave(t); } else ac_finish();
 }
 
 /* ---- saved lenses: the camera's Apply One table (S+0x618 count, 10-byte entries {series, id, 1, value,
@@ -1943,8 +2425,8 @@ static const char *const item_help[32] = {
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
     "Zoom in review and playback opens at the focus point: LV AF frame or the selected viewfinder AF point.",
     "How Live View focus peaking (camera menu: Contrast Detection AF > Focus Peaking) shows edges: blinking or steady.",
-    "OK starts and closes the menu. Tripod, flat target at 50x focal length, wide open, centre point. Per round: LV, focus, lever MF, leave LV, half-press 3x. 3 rounds; the last ends after 3 presses.",
-    "How far the viewfinder AF is from the Live View focus, in Fine Adjustment steps, with the spread between rounds. Under 0.5 step: nothing to change. A spread over 1 step: repeat.",
+    "Tripod, flat target at 50x focal length, wide open, centre point, good light. Automatic: lever AF, OK, hands off for 1-2 minutes. By hand (left/right), 3 rounds: LV, focus, lever MF, leave LV, half-press 3x.",
+    "Automatic: the best value and how sure it is. By hand: how far the viewfinder AF is from the Live View focus, in steps, with the spread between rounds; under 0.5: nothing to change, a spread over 1: repeat.",
     "The value in use now. After a calibration the measured one: left/right chooses whole lens (all focal lengths, in the camera) or, for a zoom, only this focal length (zoom point). OK twice saves. * = beyond the camera menu's +-10.",
     KEYS_HELP, KEYS_HELP, KEYS_HELP,
     "The camera's AF Fine Adjustment values per lens (Apply One, up to 20). OK or right: open the list, to change or delete the value of any lens in it.",
@@ -1994,11 +2476,13 @@ static void item_value(u32 id, char *t)
         break;
     case IT_AV: { const char *v = av_mode ? "on" : "off"; while (v[i]) { t[i] = v[i]; i++; } } break;
     case IT_FZ: { const char *v = fz_off ? "off" : "on"; while (v[i]) { t[i] = v[i]; i++; } } break;
-    case IT_CAL: { const char *v = cal_run ? "stop" : "start"; while (v[i]) { t[i] = v[i]; i++; } } break;
+    case IT_CAL: { const char *v = cal_run ? "stop" : ac_hand ? "by hand" : "automatic"; while (v[i]) { t[i] = v[i]; i++; } } break;
     case IT_RES:
         if (cal_run) {
             t[i++] = 'R'; i += num(cal_nr + 1, t + i); t[i++] = '/'; i += num(CAL_ROUNDS, t + i);
             t[i++] = ' '; t[i++] = 'P'; i += num(cal_np, t + i);
+        } else if (cal_have && ac_auto) {
+            i = ac_text(t); i += cfg_put(t + i, ", "); i += num(ac_used, t + i); i += cfg_put(t + i, " rounds");
         } else if (cal_have) {
             const char *v = " step (spread ";       /* in steps: 2 units = 1 step, shown to 0.1 */
             i += steps10(cal_d, t, 1); while (*v) t[i++] = *v++;
@@ -2267,7 +2751,9 @@ static void run_menu(void)
         if ((e & 0x20) && !rd) {           /* OK: runs an action row; on a value row it confirms and closes */
             u32 it = gfx_ok && nrows() ? cur_items()[row] : IT_NONE;
             if (it == IT_SET) { cal_wr_press(); gfx_draw(); continue; }
-            if (it == IT_CAL || it == IT_LL || it == IT_ZOOM || it == IT_ETS || (it >= IT_SAVE && it <= IT_BACK)) e |= 0x08; else break;
+            if (it == IT_CAL && !cal_run && !ac_hand) { ac_start(); break; }
+            if (it == IT_CAL) { u8 was = cal_run; cal_toggle(); if (!was && cal_run) break; gfx_draw(); continue; }
+            if (it == IT_LL || it == IT_ZOOM || it == IT_ETS || (it >= IT_SAVE && it <= IT_BACK)) e |= 0x08; else break;
         }
         if (gfx_ok) {                      /* front dial: tab, up/down: item, rear dial or left/right: value */
             u32 n = nrows();
@@ -3161,6 +3647,11 @@ int k1poll(int argc, char **argv)
     if (hooks_on) {          /* ~100 ms of 10 ms steps, so no rear-dial click is missed */
         u32 i;
         for (i = 0; i < 10 && !(!PWR_OFF && K_HOT); i++) { rear_dial_step(); cal_step(); fw_dly_tsk(10); }
+    }
+    if (ac_open && !ac_st) {               /* result of the automatic calibration: the menu opens on its row */
+        u32 t = MS_NOW - ac_t;
+        if (PWR_OFF || K_HALF || t > 10000) ac_open = 0;
+        else if (t > 1000 && (GUI_MODE == 1 || GUI_MODE == 3)) { ac_open = 0; run_menu(); return 0; }
     }
 hot:
     if (!PWR_OFF && K_HOT) {               /* held ~1.5 s, timed here (the poll rate varies) */

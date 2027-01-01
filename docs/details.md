@@ -209,6 +209,21 @@ key's sha256. Neither the firmware nor the key is in the page.
 - Procedure: samples while the shutter is half-pressed (KEYS[5] bit 4) or the AF button held
   (KEYS[5] bit 0) outside Live View, skipping the first 300 ms; median per press (≥ 3 samples), per round
   (≥ 2 presses, closed on entering Live View), and over 3 rounds; suggested = current − round(d / 2).
+- **Automatic** (the calls are those of the camera's USB remote control; GUI mode 14 = its Live View):
+  - Live View on / off: 0x40413FE4(0x40413B38(), 6 / 0). The mode passes through 0 and now and then 281 on the way.
+    After Live View the AF sensor measures by itself, no AF command needed; about 2.45 units per step.
+  - Contrast AF: event 5 (0x30, 0x30, 360, 240) to the camera controller 0x4048BE2C(), method 3; the listener at +8 is
+    called with 0x07000001 at the end; result item 0 (0x4061CA08) = focus found.
+  - Focus by pulses: as 0x404CFBFC(ContrastAfService [0x4124DD04], n), but with time limits: the stock one waits without
+    limit for the lens drive and, for lenses with a motor, for the end of the move (froze with a D FA 28-105).
+    0x405FC9F8 (lens has its own motor) is only right after a contrast AF with the mounted lens.
+  - Contrast: 0x4060FB40(live view service [0x412589C4], vtable 0x40D6FB34) hands the AF area over, 0x404CFD00(service, h[35], y[35])
+    measures up to 35 windows (count u16 service+0x90) over two frames.
+  - Sweep: move back until the lens has really moved twice (scale; the first pulses only take up the play), then 24 places
+    of at least 8 pulses in one direction, AF sensor before and after; the centre of the curve above 40 % of its height
+    gives the value. 3-5 sweeps, each narrower around the last result; average without outliers, error of the average.
+  - Rounds (steps would be under 8 pulses, or own motor): focus ~15 steps away, contrast AF, AF sensor; 6-12 rounds whose contrast AF
+    reports success.
 - Beep: 0x404EA2C4(obj, 1) with obj = 0x4049E91C(0x4049E758()) (the play call of the shell's
   AUD_beep; AUD_stbeep only stops a sound).
 - Writing the value (menu row "write", OK twice): done as the camera's AF Fine Adjustment screen does it.
