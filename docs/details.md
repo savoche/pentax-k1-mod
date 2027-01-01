@@ -52,6 +52,17 @@
   (0x40D911AC → 0x404DB040) are wrapped: FNumber 0x829D, MakerNote 0x13, LensModel 0xA434 (a new
   entry added after 0xA40C: PEF 0x4046C8E4, DNG 0x40465404, JPEG 0x404210FC), lens series from MakerNote LensType 0x3F.
 
+## Aperture on the top display and in the viewfinder
+- The other core (code at 0x400xxxxx) draws both, from the same digits. Its aperture tables 0x400F04EC (1/2 EV) and 0x400F0509 (1/3 EV)
+  hold two digits per byte; the last but one entry, 0xFF = two dashes (bytes 0x400F0507, 0x400F0531), is taken when the lens gives
+  no aperture. Digit shapes: 0x400F0731 (right digit; bit 1 = decimal point) and 0x400F0741 (left; bit 1 = the F), 16 each.
+- Shape 12 is unused: our two digits go there and the two entries become 0xCC. Data only, no code of the other core is changed; the
+  original bytes are checked first and put back when the profile isn't used. L1 and L2 clean; shown at once on the body.
+
+## Lens and profile
+- Series of the mounted lens: item 1 of the lens info object (0x40642FE8, 0x40620FF4), read once a second: 0 M42 or none, 1 K/M, 2 A,
+  3 and up AF. Two readings in a row that don't fit the profile give the red box.
+
 ## Shake Reduction focal length
 - Input Focal Length = setting 0x7E, an index into the camera's 38-entry list (8 ... 2000 mm). The
   camera menu writes it with 0x4063C0A0(settings, 0x7E, index, slot) (0x408D91BC) on its own settings

@@ -401,10 +401,11 @@ static int last_series1;          /* lens series + 1, 0 = not known yet */
 #define MN_SETENTRY_VT    0x40D911ACu
 #define fw_mn_setentry    ((int (*)(void *, u8 *))0x404DB040)
 #define fw_set16          ((void (*)(u8 *, int, u32))0x405B2118)   /* entry: u16 part i = v */
+static u8 lw_ser1;           /* series of the mounted lens + 1, read live once a second, 0 = not known yet */
+static int af_lens(void) { return lw_ser1 > 3; }        /* an AF lens: the profile is ignored */
 static int mn_series1;      /* LensType byte 0 + 1 of the last MakerNote written, 0 = none yet */
 static void fz_snap(u8 *entry);
 static void fz_vfpoint(u32 v);
-static u8 mismatch_new;     /* set when a picture shows a lens that doesn't fit the profile type */
 static int profile_mismatch(void);
 static int mn_setentry_hook(void *self, u8 *entry)
 {
@@ -416,28 +417,29 @@ static int mn_setentry_hook(void *self, u8 *entry)
     }
     if (entry && *(volatile u16 *)(entry + 4) == 0x13) {     /* MakerNote FNumber (u16, F x 10) */
         u8 *d = *(u8 **)(entry + 0x10) ? *(u8 **)(entry + 0x10) : entry + 0xC;
-        if (*(u16 *)d == 0 && cur_lens >= 0 && cur_f && lenses[cur_lens].type != 'A')
+        if (*(u16 *)d == 0 && cur_lens >= 0 && cur_f && !af_lens() && lenses[cur_lens].type != 'A')
             fw_set16(entry, 0, cur_f);
     }
     if (entry && *(volatile u16 *)(entry + 4) == 0x0224) fz_snap(entry);   /* AF info: focuszoom */
     if (entry && *(volatile u16 *)(entry + 4) == 0x000E) fz_vfpoint(fw_entry_get(entry, 0));
     if (entry && *(volatile u16 *)(entry + 4) == 0x3F) {     /* LensType: 2 bytes, part 0 = series */
         mn_series1 = (int)(fw_entry_get(entry, 0) & 0xFF) + 1;
-        if (profile_mismatch()) mismatch_new = 1;
     }
     return r;
 }
-static int lens_series(void) { return mn_series1 - 1; }   /* MakerNote is filled before LensModel */
+static int lens_series(void) { return (lw_ser1 ? lw_ser1 : mn_series1) - 1; }   /* (the JPEG's MakerNote is filled after LensModel: would be the last file's) */
 
 static void apply_fnumber(u8 *entry)   /* after the camera filled it: our aperture if it wrote 0 */
 {
     shot_manual = fw_entry_get(entry, 0) == 0;
-    if (shot_manual && cur_lens >= 0 && cur_f && lenses[cur_lens].type != 'A') {
+    if (shot_manual && cur_lens >= 0 && cur_f && !af_lens() && lenses[cur_lens].type != 'A') {
         fw_entry_set(entry, 0, cur_f);
         fw_entry_set(entry, 1, 10);
     }
 }
 
+static u32 fl_cam;                    /* focal length the camera gave this file, in 1/10 mm */
+static int fl_profile(void) { return cur_lens >= 0 && cur_fl && lw_ser1 && lw_ser1 <= 3; }      /* no AF lens */
 static int exif_setentry_hook(void *self, u8 *entry)
 {
     int r;
@@ -456,6 +458,15 @@ static int exif_setentry_hook(void *self, u8 *entry)
     }
     r = fw_exif_setentry(self, entry);
     if (entry && *(volatile u16 *)(entry + 4) == 0x829D) { remember_fnum(self, entry); apply_fnumber(entry); }
+    if (entry && *(volatile u16 *)(entry + 4) == 0x920A) {             /* FocalLength: the profile's (the camera has only its list) */
+        u32 n = fw_entry_get(entry, 0), d = fw_entry_get(entry, 1);
+        fl_cam = d ? udiv(n * 10, d) : 0;
+        if (fl_profile() && d && d <= 1000) fw_entry_set(entry, 0, cur_fl * d); else fl_cam = 0;
+    }
+    if (entry && *(volatile u16 *)(entry + 4) == 0xA405 && fl_cam && fl_profile()) {     /* the same in 35 mm terms (crop modes) */
+        u32 v = fw_entry_get(entry, 0) & 0xFFFF;
+        if (v && v < 5000) fw_set16(entry, 0, udiv(v * cur_fl * 10 + fl_cam / 2, fl_cam));
+    }
     if (entry && *(volatile u16 *)(entry + 4) == 0x829A && rq_tv2) {   /* ExposureTime after our shift */
         u32 n, d, m;
         tv_to_exif(rq_tv2, &n, &d, &m);
@@ -492,15 +503,23 @@ static void add_after_a40c(void *list, void *entry)
     fw_list_add(list, e);
 }
 
-/* Which name goes into LensModel for this file ("" = none):
- *  S/M profile: only when the camera didn't know the aperture (a lens without contacts);
- *  A profile:   only when the camera reports an A-series lens (lens type 2).
- * Lens type = MakerNote LensType byte 0 (body: AF 3, M42 0; K/M 1 and A 2 per exiftool). */
+/* Which name goes into LensModel for this file ("" = none): the profile's, unless an AF lens is mounted (then only
+ * an A profile of a Sigma, Tamron, Tokina or Samyang lens: the camera's codes don't tell those apart). Not compared with
+ * the profile's type: a worn mount, an M42 adapter or a taped black K mount can make the camera see another type, even
+ * from picture to picture. Lens type = MakerNote LensType byte 0 (0 M42 or no lens, 1 K/M, 2 A, 3 and up AF). */
 static const char *lensmodel_name(void)
 {
     if (cur_lens < 0) return "";
-    if (lenses[cur_lens].type == 'A') return last_series == 2 ? lenses[cur_lens].name : "";
-    if (last_series >= 0) return last_series <= 1 ? lenses[cur_lens].name : "";   /* K/M = 1, M42 = 0 */
+    if (last_series > 2) {
+        static const char *const maker[4] = { "sigma", "tamron", "tokina", "samyang" };
+        u32 i, k;
+        if (lenses[cur_lens].type == 'A') for (i = 0; i < 4; i++) {
+            for (k = 0; maker[i][k] && (lenses[cur_lens].name[k] | 0x20) == maker[i][k]; k++) ;
+            if (!maker[i][k]) return lenses[cur_lens].name;
+        }
+        return "";
+    }
+    if (last_series >= 0) return lenses[cur_lens].name;
     return shot_manual ? lenses[cur_lens].name : "";
 }
 
@@ -853,6 +872,7 @@ static u32 *fb, fb_old;
 #define C_PANEL  0xFF2A221Au
 #define C_ACC    0xFF2080FFu   /* orange */
 #define C_TEXT   0xFFEBEBEBu
+#define C_WARN   0xFF3838FFu   /* red */
 #define C_DIM    0xFF8C8C8Cu
 #define C_DARK   0xFF100C08u
 static void gfx_load(void)
@@ -964,6 +984,7 @@ static struct ov *ov_prev;           /* the one synced last = the screen before 
 static u32 *ov_img;                  /* the box as it should look */
 static u8 ov_on, ov_next;
 static volatile u8 ov_busy;
+static u8 ov_red;                    /* the text is a warning */
 #define fw_ov_inv ((void (*)(u32, u32))0x4091CCD0)      /* svc 13: clean+invalidate */
 static void ov_sync(u32 buf)
 {
@@ -1022,7 +1043,7 @@ static int ov_box(const char *t, u32 f, int bar)
         if (w > OV_W) w = OV_W;
         rect(0, 0, OV_W, OV_H, OV_KEEP);
         rect(0, 0, w, OV_H, C_BG); frame(0, 0, w, OV_H, C_DIM);
-        x = (u32)text((int)f, 6, (OV_H - fnt[f].ch) / 2, t, C_ACC, OV_W);
+        x = (u32)text((int)f, 6, (OV_H - fnt[f].ch) / 2, t, ov_red ? C_WARN : C_ACC, OV_W);
         if (bar >= 0) {
             int bx = (int)x + 8, bw = OV_W - 8 - bx;
             frame(bx, 10, bw, 12, C_DIM);
@@ -1041,9 +1062,19 @@ static u8 ov_msg;                    /* a message is (to be) shown */
 static u16 ov_until;
 static void ov_say(const char *t, u16 now, u32 n)
 {
-    if (!ov_alloc() || !ov_box(t, 1, -1)) return;
+    u8 red = ov_red;
+    ov_red = 0;
+    if (!ov_alloc() || !ov_box(t, 1, -1)) { ov_red = red; return; }
     ov_msg = 1; ov_until = (u16)(now + n);
 }
+static int ov_warn(const char *t, u16 now)        /* in red, until ov_warn_off() or another message */
+{
+    ov_red = 1;
+    if (!ov_alloc() || !ov_box(t, 1, -1)) { ov_red = 0; return 0; }
+    ov_msg = 1; ov_until = (u16)(now + 30000);
+    return 1;
+}
+static void ov_warn_off(u16 now) { if (ov_msg && ov_red) ov_until = now; }
 static void ov_tick(u16 now)
 {
     if (!ov_msg) return;
@@ -1635,12 +1666,15 @@ static void zl_lens(void)
 {
     u32 info[0x24];
     typedef u32 (*itf)(void *, u32);
+    info[0] = 0;
     fw_li_ctor(info);
     fw_li_get(HELPER, info);
-    { itf it = (itf)((u32 *)info[0])[2];
+    if (info[0] >= 0x40000000u && info[0] < 0x48000000u && !(info[0] & 3)) {
+      itf it = (itf)((u32 *)info[0])[2];
       zl.ser = (u16)(it(info, 1) & 0xFF);
-      zl.id = (u16)((it(info, 0xF) & 0x3FFF) | it(info, 7) << 14); }      /* as 0x4063DAE0 */
-    zl.mm = (u16)fw_li_mm(0, info);
+      zl.id = (u16)((it(info, 0xF) & 0x3FFF) | it(info, 7) << 14);      /* as 0x4063DAE0 */
+      zl.mm = (u16)fw_li_mm(0, info);
+    }
     fw_li_dtor(info);
 }
 static void cal_lens(void) { zl_lens(); cal_ser = zl.ser; cal_id = zl.id; cal_mm = zl.mm; }
@@ -2815,7 +2849,8 @@ static void run_menu(void)
 static volatile u8 ap_dial;          /* the dial that sets the aperture of a lens without A: 0 none now, 1 rear, 2 front */
 static volatile u8 ap_free;          /* no aperture job for the camera on that dial: lens without A */
 
-static int profile_sm(void) { return cur_lens >= 0 && cur_f && lenses[cur_lens].type != 'A'; }
+static void td_poll(void);
+static int profile_sm(void) { return cur_lens >= 0 && cur_f && !af_lens() && lenses[cur_lens].type != 'A'; }
 
 static int rear_role_wrap(void *h)
 {
@@ -2866,6 +2901,44 @@ static int ap_f10_wrap(void *h)
 
 /* rear-dial clicks outside our menu (called from k1poll, ~10 ms steps) */
 static u8 rd_prev, rd_run, fd_prev, fd_run;
+/* ---- aperture on the top display ----
+ * The other core draws the top display. Without an aperture from the lens it takes the last but one entry (two dashes, 0xFF) of its
+ * table of apertures, one table each for 1/2 and 1/3 EV: "F--". We let that entry name glyph 12 (unused, empty) and put our two
+ * digits there: in the left one with the F symbol, in the right one with the decimal point (bit 1 of either byte). Data
+ * only, no code. The tables are in the other core's memory, which we can write. */
+static u8 td_on, td_err; static u16 td_f;
+static const u8 td_glyph[10] = { 0x7D, 0x50, 0xE5, 0xF4, 0xD8, 0xBC, 0xBD, 0x5C, 0xFD, 0xFC };
+#define TD_RIGHT 0x400F0731u      /* 16 glyphs each */
+#define TD_LEFT  0x400F0741u
+static void td_put(u32 a, u8 v)
+{
+    if (*(volatile u8 *)a == v) return;
+    *(volatile u8 *)a = v; fw_dclean(a & ~31u, 32); fw_l2range(a & ~31u, 32);
+}
+static void td_poll(void)
+{
+    static const u32 dash[2] = { 0x400F0507u, 0x400F0531u };
+    u32 i, on = profile_sm() && !fw_ap_known(HELPER) && !PWR_OFF, q;
+    if (td_err || (!on && !td_on) || (on && td_on && td_f == cur_f)) return;
+    if (!td_on) {                                 /* all as in firmware 2.51? */
+        if ((L1[0x400] & 0xFFF08C03u) != 0x40000C02u) td_err = 1;
+        for (i = 0; i < 2; i++) if (*(volatile u8 *)dash[i] != 0xFF) td_err = 2;
+        for (i = 0; i < 16; i++) { u8 g = i < 10 ? td_glyph[i] : i == 11 ? 0xB1 : i == 15 ? 0x80 : 0; if (*(volatile u8 *)(TD_RIGHT + i) != g || *(volatile u8 *)(TD_LEFT + i) != g) td_err = 3; }
+        if (td_err) return;
+    }
+    if (on) {
+        q = udiv(cur_f < 100 ? cur_f : udiv(cur_f + 5u, 10), 10);
+        i = (cur_f < 100 ? cur_f : udiv(cur_f + 5u, 10)) - q * 10;
+        td_put(TD_RIGHT + 12, (u8)(td_glyph[i] | (cur_f < 100 ? 2 : 0)));
+        td_put(TD_LEFT + 12, (u8)(td_glyph[q > 9 ? 9 : q] | 2));
+        td_f = cur_f;
+    }
+    if (on != td_on) {
+        for (i = 0; i < 2; i++) td_put(dash[i], on ? 0xCC : 0xFF);
+        if (!on) { td_put(TD_RIGHT + 12, 0); td_put(TD_LEFT + 12, 0); }
+        td_on = (u8)on;
+    }
+}
 static void rear_dial_step(void)
 {
     int d = dial(KEYS[9], &rd_prev, &rd_run), f = dial(KEYS[8], &fd_prev, &fd_run);
@@ -3126,20 +3199,48 @@ static void tv_to_exif(u32 c, u32 *num, u32 *den, u32 *mn)
  * All Tv fields convert the code with 0x4062C7B4, which reads it as item 2 (bl 0x40631FB4 at
  * 0x4062C844); we wrap that one read. The release path is not affected. */
 #define fw_item_get ((u32 (*)(void *, u32))0x40631FB4)
-/* The camera tells K/M lenses (LensType 1) from M42 / no lens (0), but we only learn it from the
- * last picture's MakerNote. S profile on a lens seen as M42, or M profile on a K/M lens: warn after
- * the shot, and no Av exposure change while it lasts (a new picture updates it). */
-static int profile_mismatch(void)
+/* ---- lens and profile don't fit ----
+ * The camera tells M42 / no lens (series 0), K/M (1), A (2) and AF lenses (3 and up) apart by the contacts. A profile for
+ * another kind gives a red box until the mod menu is opened or both fit again; after that silent until lens, profile or power
+ * changes. With an AF lens the profile is ignored, no warning. */
+static int profile_mismatch(void)                 /* K/M against M42: then no Av exposure change */
 {
-    int s = mn_series1 - 1;
+    int s = lw_ser1 ? lw_ser1 - 1 : mn_series1 - 1;
     if (cur_lens < 0 || s < 0) return 0;
     if (lenses[cur_lens].type == 'S') return s == 0;
     if (lenses[cur_lens].type == 'M') return s == 1;
     return 0;
 }
+static u32 lw_quiet, lw_key; static u8 lw_n;      /* silenced and present pair of lens and profile; readings in a row that don't fit */
+static void lw_poll(void)
+{
+    static const char *const kind[3] = { "NO/M42 LENS", "K/M LENS", "A LENS" };
+    static u8 on;
+    u32 s; int want, old;
+    char t[26];
+    if (GUI_MODE != 1 && GUI_MODE != 3) { ov_warn_off(polls); on = 0; return; }      /* not over the camera's menus */
+    if (ac_st || PWR_OFF) return;
+    if (!(polls % 10)) {                          /* about once a second */
+        struct zpt z = zl;
+        zl_lens(); s = zl.ser; zl = z;
+        lw_ser1 = (u8)(s + 1 > 250 ? 250 : s + 1);
+        if (s > 3) s = 3;                         /* AF */
+        old = cur_lens; want = old < 0 ? -1 : lenses[old].type == 'M' ? 0 : lenses[old].type == 'S' ? 1 : 2;
+        lw_key = (u32)(old + 1) << 8 | (s + 1);
+        if (want < 0 || (u32)want == s || s == 3) { lw_n = 0; lw_quiet = 0; }
+        else if (lw_n < 9) lw_n++;
+    }
+    s = (lw_key & 0xFF) - 1;
+    if (lw_n < 2 || cur_lens < 0) { if (on) { ov_warn_off(polls); on = 0; } return; }      /* twice: a contact may flicker */
+    if (lw_quiet == lw_key) { if (on) { ov_warn_off(polls); on = 0; } return; }
+    if (ov_msg) return;                           /* ours, or another message first */
+    s = cfg_put(t, kind[s]);
+    s += cfg_put(t + s, ", PROFILE "); cfg_put(t + s, lenses[cur_lens].type == 'M' ? "M42" : lenses[cur_lens].type == 'S' ? "K/M" : "A");
+    on = (u8)ov_warn(t, polls);
+}
 static int av_full_active(void)
 {
-    return av_mode && (KEYS[2] & 0x0F) == 0x6 && ap_free && cur_lens >= 0 &&
+    return av_mode && (KEYS[2] & 0x0F) == 0x6 && ap_free && !af_lens() && cur_lens >= 0 &&
            lenses[cur_lens].type == 'S' && cur_f > lenses[cur_lens].fmax && !profile_mismatch();
 }
 /* replaces the item-2 (shutter code) read inside 0x4062C7B4, which every screen's Tv field uses */
@@ -3634,16 +3735,14 @@ int k1poll(int argc, char **argv)
         prog();
         return 0;
     }
-    if (mismatch_new) {
-        mismatch_new = 0;
-        ov_say(lenses[cur_lens].type == 'S' ? "LENS IS M42 - PROFILE S?" : "LENS IS K/M - PROFILE M?", polls, 30);
-    }
+    lw_poll();
     ov_tick(polls);
     mf_poll();
     rm_poll();
     wheel_poll();
     et_osd();
     if (polls & 1) zp_poll();
+    td_poll();
     if (hooks_on) {          /* ~100 ms of 10 ms steps, so no rear-dial click is missed */
         u32 i;
         for (i = 0; i < 10 && !(!PWR_OFF && K_HOT); i++) { rear_dial_step(); cal_step(); fw_dly_tsk(10); }
@@ -3661,6 +3760,7 @@ hot:
             fw_dly_tsk(10);
         }
         run_menu();
+        lw_quiet = lw_key;
     }
     return 0;
 }

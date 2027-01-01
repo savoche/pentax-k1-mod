@@ -22,8 +22,10 @@ menu's own drawing code; the calibration result, lens values and the like are ex
 | AF fine-adjustment calibration | The camera's saved per-lens AF adjustments |
 | <img src="docs/images/menu_2b_ettr_settings.png" width="360" alt="ETTR settings page"> | <img src="docs/images/menu_4_config.png" width="360" alt="Config tab"> |
 | ETTR settings: max brighten, max darken, safety margin, text in Live View | Version, lens profiles, patch status, backup |
-| <img src="docs/images/menu_4b_backup.png" width="360" alt="Backup page"> | |
-| Backup: save and restore the camera's settings and AF adjustments | |
+| <img src="docs/images/menu_4b_backup.png" width="360" alt="Backup page"> | <img src="docs/images/menu_3a_calibration.png" width="360" alt="Result of an automatic calibration"> |
+| Backup: save and restore the camera's settings and AF adjustments | An automatic calibration has ended: the result, ready to save for this focal length |
+| <img src="docs/images/boxes.png" width="360" alt="Small text boxes"> | |
+| The small boxes over the camera's own screens | |
 
 To try it: open the [card builder](https://savoche.github.io/pentax-k1-mod/), drop Ricoh's K-1 2.51
 firmware download on it and follow the steps in the zip (see *Install* below).
@@ -32,8 +34,8 @@ firmware download on it and follow the steps in the zip (see *Install* below).
 
 | Feature | What it does | Status |
 |---|---|---|
-| Lens profiles | Your manual lenses in `K1\LENSES.TXT` (name, maximum aperture, type). The chosen lens is written to the pictures as the lens model (EXIF LensModel), limits the aperture to the lens's maximum and sets the Shake Reduction focal length (*Input Focal Length*, nearest value of the camera's list) from the number before `mm` in the name. A zoom (`24-105mm` in the name) gets a FOCAL line in the menu that steps through 3-6 focal lengths across its range. Kept over power-off. **Shake Reduction:** the pictures record the new focal length, but it is not yet confirmed that Shake Reduction itself uses it; to be sure, also set *Input Focal Length* in the camera menu by hand. | works (SR unconfirmed) |
-| Aperture for lenses without contacts | With a K/M (type `S`) or M42 (type `M`) lens in Av or M, the **rear dial** (or the front dial, if *E-Dial Programming* puts the aperture there) sets the aperture you use, in 1/3 or 1/2 stops following C1 *EV Steps*. It is shown on the status screen and in Live View, and written to the pictures (EXIF FNumber, also shown in playback). | works |
+| Lens profiles | Your manual lenses in `K1\LENSES.TXT` (name, maximum aperture, type). The chosen lens is written to the pictures as the lens model (EXIF LensModel), limits the aperture to the lens's maximum and sets the Shake Reduction focal length (*Input Focal Length*, nearest value of the camera's list) from the number before `mm` in the name; the pictures get the exact one (EXIF FocalLength). A zoom (`24-105mm` in the name) gets a FOCAL line in the menu that steps through 3-6 focal lengths across its range. Kept over power-off. If the mounted lens is of another kind than the profile (M42, K/M, A), a red box such as *K/M LENS, PROFILE M42* appears on the status screen and in Live View until you open the mod menu or both fit again; the pictures get the profile's data all the same. With an AF lens the profile is ignored, except that the name of an `A` profile starting with Sigma, Tamron, Tokina or Samyang goes into the pictures. **Shake Reduction:** the pictures record the new focal length, but it is not yet confirmed that Shake Reduction itself uses it; to be sure, also set *Input Focal Length* in the camera menu by hand. | works (SR unconfirmed) |
+| Aperture for lenses without contacts | With a K/M (type `S`) or M42 (type `M`) lens in Av or M, the **rear dial** (or the front dial, if *E-Dial Programming* puts the aperture there) sets the aperture you use, in 1/3 or 1/2 stops following C1 *EV Steps*. It is shown on the status screen, in Live View, **on the top display and in the viewfinder** (instead of F--), and written to the pictures (EXIF FNumber, also shown in playback). | works |
 | Av exposure | With a K/M lens (type `S`) in **Av**, the lens stops down to the aperture set on its ring at the release, and the shutter time is lengthened from the open-aperture reading by the difference between the dialled aperture and the lens maximum. The status screen and Live View show the lengthened time, and it is written to the pictures (EXIF ExposureTime). Set the dial to the same aperture as the ring. On/off in the menu. | works |
 | Focus frame in MF | In Live View with manual focus (lever at MF, or a lens without AF) the AF frame stays visible and can be moved as in AF (AF Active Area *Select*: AF point button, then the arrows); the magnifier (OK) opens at the frame, and the frame moves to where the magnified view was moved. The frame keeps its position over AF/MF switches and when the magnifier closes. | works |
 | Blinking focus peaking | With Focus Peaking on (camera menu: Contrast Detection AF > Focus Peaking), the peaking in Live View blinks (about 0.5 s on, 0.5 s off), which makes the highlighted edges easier to see. *blink / steady* in the menu (steady = as stock). Idea from the K-3 II mod. | works |
@@ -51,7 +53,7 @@ The menu opens when you **hold Lock for 1.5 s** (Lock has no function of its own
 is turned while it is held). It is a full-screen panel: the front dial switches tabs (lens, shooting,
 af adjust, config), up/down choose an item, the rear dial or left/right change its value, OK runs an action row (calibrate, write, saved lenses, settings pages, backup) or else confirms and closes, and a help
 text explains the selected item. The *config* tab shows the version, the number of lens profiles, the patch status (*waiting* for the first ~9 s after switching on, then *installing*, then *installed*; the install pauses while the menu is open, so give the camera ~15 s before opening it) and the *backup* page. The menu opens where it was left when the camera's *Save Menu Location* (Custom menu 4, item 23) is on, otherwise on the first tab. A half-press, MENU, INFO or Lock close it. The title shows the version
-(`K-1 MOD 0.11`). While the menu is open, Live View is paused and the status screen stays hidden under it (no flicker).
+(`K-1 MOD 0.12`). While the menu is open, Live View is paused and the status screen stays hidden under it (no flicker).
 If the rear screen is dark (switched off with INFO or timed out), the menu switches it on and back off
 when it closes. It needs `K1\FONT.BIN` on the card; without it a plain text menu is used.
 
@@ -74,12 +76,26 @@ record it at once. Whether Shake Reduction itself uses the new value is not yet 
 
 - `S`: K-mount lens with an aperture lever but no A position (Pentax K, M, ...): aperture, EXIF and Av exposure.
 - `M`: lens that stops down itself (M42 on an adapter, ...): aperture and EXIF.
-- `A`: lens with contacts: only the name goes into the pictures (the camera knows the aperture).
+- `A`: lens with contacts: only the name goes into the pictures (the camera knows the aperture). Also for Sigma, Tamron,
+  Tokina and Samyang AF lenses, whose codes the camera can't tell apart; choose *none* when another AF lens of these makers is on.
 
 ```
 Pentax-M 50mm f/1.7, 1.7, S
 Helios 44-2 58mm f/2, 2, M
 ```
+
+**Black (painted) K mounts.** The camera tells the kind of lens by which of its contacts touch bare metal. Contacts seen in the
+order of the pins 1, 2, A, 4, 5, 6, 7 (pin 7: the raised one closest to six o'clock; A = pin 3, recessed, no part in this):
+
+| Mount | Camera sees | |
+|---|---|---|
+| bare metal everywhere | K/M | |
+| painted all over, M42 adapter | M42 or no lens | the camera doesn't stop a K lens down |
+| painted, only pin 7 on metal | A | doesn't fit an `S` profile |
+| painted, one or more of pins 1, 2, 4, 5, 6 on metal, pin 7 not | K/M | stops down, fits an `S` profile |
+
+So on a black K mount make the contact (bare spot or conductive tape) at pin 1, 2, 4, 5 or 6, not at pin 7. An M42 adapter with a
+scratch in its paint can give a contact now and then. Table and advice by Nij. Thank you!
 
 ## Install
 
