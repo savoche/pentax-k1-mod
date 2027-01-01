@@ -3497,7 +3497,7 @@ static void et_osd(void)
 static int rm_param_wrap(u32 *op);
 static void rm_put_wrap(void *st, u32 *w, u32 off, u32 size, u32 n);
 static int wheel_wrap(u32 *gui, u32 *ev, u32 a2);
-#define NINST 37
+#define NINST 39
 static const char *install_step_tab(u32 n)
 {
     switch (n) {
@@ -3541,6 +3541,12 @@ static const char *install_step_tab(u32 n)
     case 32: return call_patch(0x40238F8C, 0xE5840C40u /* str r0,[r4,#0xC40] */, (u32)&et_stub_a, 1);   /* ETTR: LV metering */
     case 33: return call_patch(0x40239524, 0xE5840C40u /* str r0,[r4,#0xC40] */, (u32)&et_stub_b, 1);   /* ETTR: second metering */
     case 34: return bl_patch(0x408E7E1C, 0x405A71BCu, (u32)&rm_put_wrap);     /* AF adjustment over USB: the answer */
+    /* Viewfinder AF point with manual lenses: 0x403D9638 works out the AF area in use; for lens types 1 (K/M) and 2 (A)
+     * it always gives 0 (centre). Without that branch they go the way of an AF lens at MF: Select with the chosen point. */
+    case 37: return patch_word(0x403D9684, 0x0A000009u, 0xE320F000u);
+    /* MakerNote 0x000E (writer 0x4060653C) with manual focus: the camera skips the point and writes 0xFFFE. Without that
+     * the selected point is recorded as with AF, and the zoom to the focus point has it in review and playback. */
+    case 38: return patch_word(0x4060656C, 0x0A000030u, 0xE320F000u);
     case 36: return bl_patch(0x406865F4, 0x40681EC4u, (u32)&wheel_wrap);    /* setting dial */
     case 35: return bl_patch(0x408E7ED0, 0x405A66F4u, (u32)&rm_param_wrap);   /* ... and the order */
     }
@@ -3548,7 +3554,7 @@ static const char *install_step_tab(u32 n)
 }
 /* install order: the screen flips (steady progress box), then lowest ISO, the others, and USB last:
  * a cable plugged in earlier would take the camera into USB mode in the middle of the installation */
-static const u8 inst_order[NINST] = { 28, 29, 25, 0, 1, 31, 2, 3, 30, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 32, 33, 34, 35, 36, 26 };
+static const u8 inst_order[NINST] = { 28, 29, 25, 0, 1, 31, 2, 3, 30, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 32, 33, 34, 35, 36, 37, 38, 26 };
 static const char *install_step(u32 n) { return n < NINST ? install_step_tab(inst_order[n]) : 0; }
 
 /* start-up: a progress bar from the module's start to the last patch, then a message for ~3 s */

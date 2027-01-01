@@ -109,6 +109,14 @@
   copy (0x4086D86C). A close less than 3 px from the frame leaves it alone (no creep); if the camera
   moves the frame back within ~1.5 s, k1poll puts it at the magnifier position again.
 
+## Viewfinder AF point with manual lenses
+- The AF area in use (ModeInformation field 5: 0 centre, 1 Select, 2-4 expanded, 5 zone, 6 auto) is worked out in
+  0x403D9638 from the chosen area and the lens type: types 1 (K/M) and 2 (A) always get 0. The branch at
+  0x403D9684 is removed, so they get 1 (Select) for Select and the expanded areas, as an AF lens at MF does;
+  spot, zone and auto still give the centre.
+- MakerNote 0x000E is 0xFFFE for every viewfinder picture with manual focus (0x4060653C, branch at 0x4060656C).
+  The branch is removed, so the selected point is recorded and the focus zoom opens there.
+
 ## Graphical menu
 - The rear screen's OSD is a 720x480 RGBA layer (LCD OSD1 registers at 0x200C7000, buffer address at
   +0x440; pixel word 0xAABBGGRR). While the menu is open the mod shows its own buffer there (allocated
