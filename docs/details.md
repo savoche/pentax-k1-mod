@@ -35,7 +35,7 @@
   CameraUiService, GuiApp, SchdlrGui, SchedulerUi, AESwitchDial). Text via the shell's `script_osd`.
 - Camera setting 0x189 = Custom menu 4 item 23 "Save Menu Location" (found by diffing settings 0..0x1AD with k1sdump): 0 = Reset Menu Location (the camera's menu opens on its first tab), 1 = Save. The camera keeps the last menu page in 0x0FA and the item in 0x0FB (0xFB = 9 with the cursor in the tab bar). The mod's menu follows 0x189 (read with 0x4063DA90).
 - State in `K1\STATE.TXT` (shell MED_fopen / MED_fputs / MED_fclose), written ~3 s after the last change or when the menu closes.
-  Line 1: `<F x 10> A<av> Z<zoom> P<peaking> I<iso> L<focal> <lens name>`; line 2: `E<ettr> X<max brighten> D<max darken> M<margin x 10>`.
+  Line 1: `<F x 10> A<av> Z<zoom> P<peaking> I<iso> L<focal> <lens name>`; line 2: `E<ettr> X<max brighten> D<max darken> M<margin x 10> T<LV text> V<viewfinder ETTR> S<ignore small, 1-5> C<protect, 1-5> G<last ETTR choice> F<point on face> K<lens group> H<what the wheel does at each function dial position, 10 characters from '0'>` (no spaces from V on).
   0.8.6 and older read only the first 64 bytes and stop the lens name at the line end, so they ignore line 2.
 
 ## Aperture
@@ -176,6 +176,34 @@
   (and AE-L): b frozen; HETB only applies the frozen b. Small light sources (smaller than a cell) still clip.
 - No card writes from this path (a DNG once ended up 0 bytes when a diagnostic log was written during a save).
   The LV text is shown in the box described below.
+
+## ETTR (viewfinder)
+- AE sensor frames (10-30 per s while the meter is on): function 0x40499C00, `as` in r4, `d` in r5. Raw planes
+  [d+8..0x14]: 30x45 cells, u32 sums of N = u16 [[d+0x18]+0xAC] samples of 0..255. as+0x140 target (32 of 255),
+  as+0x13C measured, as+0x144 error (both 256 x log2), as+0x150 Bv. The cells cover x 8-91.5 %, y 8-92 % of the frame.
+- Range: a cell saturates 2.95 EV above the metered level, about where the raw file clips (2.9 EV). While viewfinder
+  ETTR is on the sensor runs 2 EV darker: its exposure control 0x404992A4 steers the error to 0, and its three reads
+  (0x404992AC, 0x40499310: as+0x14C; 0x40499474: as+0x144) go through stubs that subtract 0x200. The true error stays
+  at +2 EV and the Bv formula (0x40498270) contains it, so Bv stays the same (body: within 0.2 EV).
+- Shift: h = log2(P / 32) + error for the brightest cell left after ignoring 0, 3, 7, 14 or 27 of 1350; shift =
+  2.9 EV - margin - h, within max brighten / max darken; dead band 0.05 EV, a quarter of the difference per frame.
+  Bv is lowered by the shift where it is stored (0x4049A0F8, and 0x4049AC34 for single-frame metering).
+- Mode dial P/Sv/Tv/Av/TAv only; otherwise, and with any unexpected pointer, the sensor runs as stock.
+- Status screen (GUI mode 1): the text box shows `ETTR`, plus the shift while the meter is on, in the empty field left
+  of the metering mode (48, 320). If the camera draws there it moves to the top line (264, 10), or stays away.
+- A metering log for test builds: `K1_CFLAGS=-DVFLOG python3 build.py`.
+
+## Faces
+- One service class (FaceDetectionService) for Live View and for the metering sensor. 0x40479AB4 writes its result with the lock
+  service+0x128 held: [service+0xD4] block: +0x50 u16 number, +0x52 u16 main face; [service+0xC8] list, 0x44 bytes per face:
+  u32 x, y, w, h.
+- **Live View:** 0x405836EC reads them under the same lock for frames, AF and magnifier. `lc_wrap` sits on the unlock call at
+  0x4047A1B4 and puts the chosen face into +0x52. Found again by place from result to result, dropped after 2 s without it.
+- **Viewfinder:** the metering task (0x40499C00) fills a packet [[as+0x10]+0x88] for the AF core: +6 number, from +7 8 bytes per
+  face: x (0-179, left to right), y (0-119), h, w, two eyes x, y (0 = none). Searched only while the sensor runs at full
+  resolution (as+0x7C = 0). Point: 0x4062C054(helper, index 0-32, 1), now 0x4062C030, red light 0x4062C100, AF area 0x4062B1E4.
+- The point stays while it is well on the face (4/5 of its half size); it moves when off it, or when an eye has been less than half
+  as far from another point for 1 s. Faces are remembered for 3 s for the dial, a chosen one is waited for 10 s.
 
 ## Text box over the camera's screen
 

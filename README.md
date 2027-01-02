@@ -17,13 +17,15 @@ menu's own drawing code; the calibration result, lens values and the like are ex
 | | |
 |---|---|
 | <img src="docs/images/menu_1_lens.png" width="360" alt="Lens tab"> | <img src="docs/images/menu_2_shooting.png" width="360" alt="Shooting tab"> |
-| Lens profile for manual lenses | Av exposure, focus zoom, focus peaking, lowest ISO |
+| Lens profile for manual lenses | Av exposure, focus page, lowest ISO, ETTR |
 | <img src="docs/images/menu_3_af_adjust.png" width="360" alt="AF adjust tab"> | <img src="docs/images/menu_3b_saved_lenses.png" width="360" alt="Saved lenses list"> |
 | AF fine-adjustment calibration | The camera's saved per-lens AF adjustments |
 | <img src="docs/images/menu_2b_ettr_settings.png" width="360" alt="ETTR settings page"> | <img src="docs/images/menu_4_config.png" width="360" alt="Config tab"> |
-| ETTR settings: max brighten, max darken, safety margin, text in Live View | Version, lens profiles, patch status, backup |
+| ETTR settings: what is protected, limits, safety margin, small highlights, text in Live View | Version, lens profiles, patch status, backup |
 | <img src="docs/images/menu_4b_backup.png" width="360" alt="Backup page"> | <img src="docs/images/menu_3a_calibration.png" width="360" alt="Result of an automatic calibration"> |
 | Backup: save and restore the camera's settings and AF adjustments | An automatic calibration has ended: the result, ready to save for this focal length |
+| <img src="docs/images/menu_2c_focus.png" width="360" alt="Focus page"> | <img src="docs/images/menu_4c_wheel.png" width="360" alt="Wheel page"> |
+| Focus: focus zoom, focus peaking, point on face | Setting dial: what it does at each position of the function dial |
 | <img src="docs/images/boxes.png" width="360" alt="Small text boxes"> | |
 | The small boxes over the camera's own screens | |
 
@@ -44,9 +46,12 @@ firmware download on it and follow the steps in the zip (see *Install* below).
 | Saved lenses | Tab *af adjust* → *saved lenses* (OK or right) lists the camera's *Apply One* AF Fine Adjustment values (up to 20 lenses): lens codes, name and value; a bar marks the mounted lens. Up/down choose a lens, left/right or the rear dial change its value (±30), OK twice writes it, for **any** lens in the list, not only the mounted one, the same way the camera menu stores a value. Stepping below −30 shows *del*: OK twice then deletes that lens's entry (the camera itself can only *Reset Individual Settings*, i.e. all of them). MENU, INFO or Lock go back to the tab; a half-press closes the menu. Names: a built-in table of Pentax AF lenses, or your own in `K1\LENSNAME.TXT` (`series id name` per line, the two numbers the list shows; for third-party lenses). Logged in `K1\AFCAL.TXT`. | works |
 | Zoom points and other lenses | Tab *af adjust*. **Zoom points:** for a zoom that needs a different AF Fine Adjustment along its range: up to 6 points per lens (32 in all), each a focal length and a value, kept in `K1\AFZOOM.TXT`. Zoom to the focal length, calibrate there and save the value on the *setting* row as *at ... mm*, or add a point by hand on the *zoom points* page, or let [K-1 Mother](https://github.com/savoche/K-1-Mother) measure and save it; the mod sets the value between the points while you zoom. OK twice deletes a point. **Other lenses:** the camera's *Apply All* value, which the camera also uses in *Apply One* for every lens without its own entry. Both work only with AF Fine Adjustment on *Apply One*. `AFZOOM.TXT` is not part of the backup page. | zoom points work (F 35-70, DA 55-300); *other lenses* not yet confirmed on the camera |
 | AF fine adjustment from a computer | With [K-1 Mother](https://github.com/savoche/K-1-Mother) on a PC and the camera on USB (PTP): it tries AF Fine Adjustment values with real viewfinder AF and pictures, measures the sharpness and finds the best value in one to two minutes; you decide whether it is saved, for the whole lens or as a zoom point. | works |
-| ETTR (Live View) | Exposure to the right: the camera's own Live View metering is shifted so the brightest part of the scene sits just below raw clipping. Shooting tab *ETTR* off/on; *ETTR settings* (OK or right) opens a page with *max brighten* (+1 to +5 EV over normal metering, default +2), *max darken* (−1 to −6 EV, default −4) and *safety margin* (0.1 to 1.0 EV below raw clipping, default 0.5). Works with any metering mode, in P, Sv, Tv, Av and TAv (not M, B, X or USER) and in movie Live View; exposure compensation adds on top; AE-L and a held half-press freeze it. Live View shows a small box *ETTR −1.3* (EV against normal metering); *LV text* on the settings page: off, always, or for 2 s (default) or 5 s when ETTR starts and whenever its shift has moved by 1/3 EV or more. Light sources smaller than a metering cell (small lamps, reflections) can still clip. Live View only (not the viewfinder). | works |
+| ETTR | Exposure to the right, in **Live View** (stills and movie) and with the **viewfinder**: the camera's metering is shifted so the brightest part of the scene sits just below raw clipping. Meant for RAW; JPEGs just come out brighter or darker. Shooting tab *ETTR*: off, Live View, viewfinder or both. *ETTR settings* (OK or right): *protect* = what must not clip: brightness (the whole; strong colours may clip), all colours (default: red, green and blue in the RAW file), or only red, green or blue; *max brighten* (+1 to +5 EV over normal metering, default +2), *max darken* (−1 to −6 EV, default −4), *safety margin* (0.1 to 1.0 EV, default 0.5), *ignore small* (viewfinder: bright spots up to this share of the metering area may clip). Any metering mode, in P, Sv, Tv, Av and TAv (not M, B, X or USER); exposure compensation adds on top; AE-L and a held half-press freeze it. Live View shows a small box *ETTR −1.3* (EV against normal metering); *LV text*: off, always, or for 2 s (default) or 5 s when ETTR starts and whenever its shift has moved by 1/3 EV or more. With the viewfinder the status screen shows *ETTR*. The viewfinder's metering sensor is coarser than Live View and doesn't see the outer 8 % of the frame, so the two can differ by up to about 1/2 EV. Light sources smaller than a metering cell (small lamps, reflections) can still clip. | works |
 | Backup of settings and AF adjustments | Tab *config* → *backup* opens a page with two separate sets, each with *save*, *restore* and *undo*. **Settings** (`K1\SETTINGS.TXT`): Custom functions 1-24 and 26, buttons, e-dials, AF modes, metering, Auto ISO, RAW format, card slots, Live View and viewfinder displays, instant review, language, cities, date format and more, also of U1-U5. **AF adjust** (`K1\AFTUNE.TXT`): all lenses' AF Fine Adjustment, the *Apply All* value and Off / Apply All / Apply One; these belong to this body, don't use them on another one. OK asks, OK again does it; restore first shows how many values differ, and saves the present ones for *undo* (`SETUNDO.TXT`, `AFUNDO.TXT`). After restoring settings, switch off and on. A damaged or edited file is refused. **Not restored:** file and folder names, copyright, Wi-Fi/GPS, movie settings, Custom Image. *Save settings* therefore also writes `K1\SETFULL.TXT`, a complete copy of the settings memory for later; it may contain your copyright name and Wi-Fi password, so don't share it. Copy the files to your computer: a backup on the card only is lost when the card is formatted. Settings from another body: untested. | works |
-| USB mode | Tab *config* → *USB mode* changes the camera's USB Connection between MSC (card reader) and PTP (tethering). *Wheel at off* → *USB mode* (default *nothing*) puts it on the setting dial: with the function dial at its empty position every click changes over, and a small box shows the mode. Unplug the cable and plug it in again after a change. | works |
+| USB mode | Tab *config* → *USB mode* changes the camera's USB Connection between MSC (card reader) and PTP (tethering), also from the setting dial (below). Unplug the cable and plug it in again after a change. | works |
+| Setting dial | Tab *config* → *wheel* chooses, for **every position of the function dial**, what the setting dial does there: *camera* (as stock), *nothing*, ETTR, protect, USB mode, lens profile, lens group, focal length, Av exposure, focus peaking, lowest ISO, point on face or next face. Two-value settings change over on every click. A small box shows the new value. As delivered every position is stock. | works |
+| Focus point on a face | Shooting tab → *focus* → *point on face* (default off). **Viewfinder**, AF Active Area *Select* or expanded: while the camera meters, the focus point nearest to a face (to an eye, if the camera finds one) is chosen, **also with manual lenses**, with the focus confirmation there. Your own point comes back about 3 s after the face is gone; a point moved by hand wins for 2 s. It uses the camera's own face detection on the metering sensor: needs good light, and works best with faces of about half the frame height or more; smaller ones are only seen now and then. Only the 33 points in the middle of the frame can be used. | works |
+| Next face | A function for the setting dial: steps through the faces from left to right. In the viewfinder among the faces seen in the last 3 s, in **Live View** with AF area *Face Detection*: main frame, AF and the magnifier (also with manual focus) go to the chosen face. A box shows *next face: 2/3*. | works |
 | Lowest ISO | Shooting tab *lowest ISO*: 100 (stock), 80 or 50. ISO 80 is the sensor's real lowest gain (measured: about 0.8× of ISO 100), so a little more highlight room. 70, 64 and 50 only add exposure at the ISO 80 gain (a pull: less highlight room), e.g. instead of an ND filter. Auto ISO keeps its 100 minimum. | works |
 | Focus zoom | Zooming in with the rear dial in **instant review and in playback** opens at the focus point instead of the centre: the AF frame for Live View pictures, the selected AF point for viewfinder pictures, also with manual focus (Select and the expanded modes; Auto opens in the centre). Browsing to the next picture while zoomed opens that picture at its own focus point, unless you moved the view with the arrows: then the position is kept, for comparing pictures, until you zoom in again. On/off in the menu. Idea from the K-3 II mod. | works |
 
@@ -54,7 +59,7 @@ The menu opens when you **hold Lock for 1.5 s** (Lock has no function of its own
 is turned while it is held). It is a full-screen panel: the front dial switches tabs (lens, shooting,
 af adjust, config), up/down choose an item, the rear dial or left/right change its value, OK runs an action row (calibrate, write, saved lenses, settings pages, backup) or else confirms and closes, and a help
 text explains the selected item. The *config* tab shows the version, the number of lens profiles, the patch status (*waiting* for the first ~9 s after switching on, then *installing*, then *installed*; the install pauses while the menu is open, so give the camera ~15 s before opening it) and the *backup* page. The menu opens where it was left when the camera's *Save Menu Location* (Custom menu 4, item 23) is on, otherwise on the first tab. A half-press, MENU, INFO or Lock close it. The title shows the version
-(`K-1 MOD 0.13`). While the menu is open, Live View is paused and the status screen stays hidden under it (no flicker).
+(`K-1 MOD 0.14`). While the menu is open, Live View is paused and the status screen stays hidden under it (no flicker).
 If the rear screen is dark (switched off with INFO or timed out), the menu switches it on and back off
 when it closes. It needs `K1\FONT.BIN` on the card; without it a plain text menu is used.
 
@@ -69,7 +74,7 @@ gives a slightly brighter or darker picture than the meter expects.
 
 ## Lens list
 
-`K1\LENSES.TXT`, one lens per line: `name, maximum aperture, type`. Up to 32 lenses, names up to 32
+`K1\LENSES.TXT`, one lens per line: `name, maximum aperture, type`. Up to 250 lenses, names up to 32
 characters. The focal length is taken from the number before `mm` in the name; `24-105mm` makes it a
 zoom. The camera menu's *Input Focal Length* line may show the new value only later; the pictures
 record it at once. Whether Shake Reduction itself uses the new value is not yet confirmed, so set
@@ -82,6 +87,17 @@ record it at once. Whether Shake Reduction itself uses the new value is not yet 
 
 ```
 Pentax-M 50mm f/1.7, 1.7, S
+Helios 44-2 58mm f/2, 2, M
+```
+
+**Groups.** With many lenses, put lines with a name in square brackets between them (up to 30 groups). The lens tab then gets a
+*group* row, and the *profile* row and the setting dial step through that group's lenses only; *all* shows every lens.
+Lenses above the first group line are only in *all*.
+
+```
+[Wide]
+Pentax-M 28mm f/2.8, 2.8, S
+[Portrait]
 Helios 44-2 58mm f/2, 2, M
 ```
 
@@ -114,7 +130,7 @@ By hand:
    Open the card door, switch on: the camera switches itself off after about 2 s (flag saved).
    Switch off, close the door, delete the two files.
    Undo: the same with `setup/script-mode-off/00077970.562`.
-2. **Copy the `card` folder's contents** (`script\startup.ttl`, all `K1\MENU*.BIN` parts (`MENU.BIN` to `MENU4.BIN`), `K1\FONT.BIN`,
+2. **Copy the `card` folder's contents** (`script\startup.ttl`, all `K1\MENU*.BIN` parts (`MENU.BIN` to `MENU5.BIN`), `K1\FONT.BIN`,
    `K1\CMD.TXT`, `K1\LENSES.TXT`, `K1\LENSNAME.TXT`) to the root of the card in slot 1, and edit `K1\LENSES.TXT`
    (`K1\LENSNAME.TXT` is optional: names for the saved lenses list). **When updating, delete the old
    `K1\MENU*.BIN` files first:** a left-over part from another version gives `MENU_BAD_PARTS`.
@@ -124,7 +140,7 @@ By hand:
    `MOD READY, n LENSES` for ~3 s (or `PATCHES STOPPED n` if a patch could not be installed; the config
    tab's *patches* row tells more). Opening the menu pauses the installation.
 
-The mod writes `K1\STATE.TXT` (chosen lens, aperture, Av exposure, focus zoom, peaking, lowest ISO, ETTR settings and *wheel at off*), `K1\AFZOOM.TXT` (zoom points; keep a copy before you format the card) and the backup files when you save or restore. To stop using the mod,
+The mod writes `K1\STATE.TXT` (chosen lens, aperture, Av exposure, focus zoom, peaking, lowest ISO, ETTR settings, lens group, point on face and the setting dial's functions), `K1\AFZOOM.TXT` (zoom points; keep a copy before you format the card) and the backup files when you save or restore. To stop using the mod,
 remove the `script` folder from the card (or switch script mode off).
 
 **USB:** with a running script the camera never noticed a USB cable; the mod fixes that once its patches are

@@ -12,7 +12,10 @@ typedef short s16;
 typedef signed char s8;
 static volatile u8 pz_moved;   /* arrows used in playback zoom since the last zoom start */
 static u8 fz_off;
-static u8 wh_usb;       /* setting dial with the function dial at Off: 1 = USB mode; saved as "W<n>" */
+static u8 wh_map[10];   /* setting dial: what it does at each function dial position (wh_pname), 0 = as stock; saved as "H<10 digits>" */
+#define WH_FN 13        /* functions of the wheel (wh_it) */
+static u8 fc_on;        /* viewfinder: the focus point goes to a face; saved as "F1" */
+static u8 et_last;      /* ETTR: the last choice that wasn't off (1 LV, 2 viewfinder, 3 both, 0 = not known: both); saved as "G3" */
 static void usb_set(u32 v);
 static u32 usb_get(void);
 static u32 usb_name(char *t);
@@ -25,8 +28,8 @@ static u8 inst_step;
 static const char *inst_err;              /* install stopped at inst_step with this error */
 /* Live View ETTR state (see the ETTR section near the end) */
 static s16 et_b, et_cap, et_ceil;         /* shift (1/256 EV, + = brighter), upper limit, learned grid ceiling */
-static u16 et_mx, et_c;                   /* last grid: max, cells within 8 of it */
-static u32 et_na, et_nb, et_nsat;         /* calls at HETA, HETB; clipping steps */
+__attribute__((used)) static u16 et_mx, et_c;                   /* last grid: max, cells within 8 of it */
+__attribute__((used)) static u32 et_na, et_nb, et_nsat;         /* calls at HETA, HETB; clipping steps */
 
 static void say(const char *line, const char *text, const char *colour)
 {
@@ -143,10 +146,14 @@ static const char *patch_word(u32 addr, u32 old, u32 neu)
  * type A = lens with contacts (name only), S = K-mount auto aperture without contacts,
  * M = manual stop-down (M42 etc.). */
 #define fw_readfile  ((int (*)(const char *, void *, u32))0x4065AAD0)  /* reads <= size-0x30, zero-terminates */
-#define MAXLENS 32
-struct lens { char name[33]; u8 type; u16 fmax; u16 focal, zmin; };   /* fmax = F x 10; zoom: zmin-focal mm */
+#define MAXLENS 250
+#define MAXGRP 30
+struct lens { char name[33]; u8 type; u16 fmax; u16 focal, zmin; u8 grp; };   /* fmax = F x 10; zoom: zmin-focal mm; grp: 0 none, 1.. */
 static struct lens lenses[MAXLENS];
 static u32 nlens;
+static char grp_name[MAXGRP][25];    /* "[Wide primes]" lines: the lenses after one belong to it */
+static u8 ngrp, grp_last[MAXGRP];    /* groups; the lens last chosen in each (index + 1) */
+static u8 cur_grp;                   /* group chosen in the menu, 0 = all; saved as "K<n>" */
 #ifndef INSTALL_POLLS
 #define INSTALL_POLLS 80                 /* ~9 s after loading (patches row uses it too) */
 #endif
@@ -208,13 +215,36 @@ static u16 focal_from_name(const char *n)   /* number directly before "mm", else
     return 0;
 }
 
+static int streq(const char *a, const char *b);
+/* does the lens show in the menu? In "all" a lens listed in several groups shows once */
+static int lens_shown(int n)
+{
+    int i;
+    if (cur_grp) return lenses[n].grp == cur_grp;
+    for (i = 0; i < n; i++) if (streq(lenses[i].name, lenses[n].name)) return 0;
+    return 1;
+}
 static void load_lenses(char *buf)
 {
     char *line = buf;
-    nlens = 0;
+    u32 grp = 0;
+    nlens = 0; ngrp = 0; cur_grp = 0;
     while (*line && nlens < MAXLENS) {
         char *end = line, *c1 = 0, *c2 = 0, *p;
         while (*end && *end != '\n' && *end != '\r') end++;
+        for (p = line; p < end && (*p == ' ' || *p == '\t' || (u8)*p == 0xEF || (u8)*p == 0xBB || (u8)*p == 0xBF); p++) ;
+        if (p < end && *p == '[') {                  /* a group; the same name again goes on with it */
+            char n[25]; u32 i = 0, k;
+            for (p++; p < end && *p == ' '; p++) ;
+            for (; p < end && *p != ']' && i < 24; p++) n[i++] = *p;
+            while (i && n[i - 1] == ' ') i--;
+            n[i] = 0; grp = 0;
+            if (i) {
+                for (k = 0; k < ngrp && !streq(grp_name[k], n); k++) ;
+                if (k == ngrp && ngrp < MAXGRP) { for (i = 0; i < 25; i++) grp_name[k][i] = n[i]; grp_last[ngrp++] = 0; }
+                if (k < ngrp) grp = k + 1;
+            }
+        } else {
         for (p = line; p < end; p++) if (*p == ',') { c1 = c2; c2 = p; }
         if (c1 && c2) {
             struct lens *l = &lenses[nlens];
@@ -230,7 +260,9 @@ static void load_lenses(char *buf)
             zoom_min = 0;
             l->focal = focal_from_name(l->name);
             l->zmin = zoom_min < l->focal ? zoom_min : 0;
+            l->grp = (u8)grp;
             if (i && l->fmax >= 5 && l->fmax <= 450 && (l->type == 'A' || l->type == 'S' || l->type == 'M')) nlens++;
+        }
         }
         line = end;
         while (*line == '\n' || *line == '\r') line++;
@@ -267,6 +299,11 @@ static int streq(const char *a, const char *b);
 static u16 cur_fl;    /* focal length in use (zoom profiles: the chosen step) */
 static u8 av_mode;    /* Av exposure: 0 off, 1 on (lens stops down at release, longer shutter time) */
 static u8 et_on;      /* Live View ETTR: 0 off, 1 on; saved as "E1" */
+static u8 vf_set;     /* viewfinder ETTR: 0 off, 1 on; saved as "V1" */
+static u8 et_isel;    /* viewfinder ETTR, highlights to ignore: 1 off, 2..5 = 0.2, 0.5, 1, 2 % of the metering cells (0 = not set: 1 %); saved as "S4" */
+static int et_ign(void) { return et_isel >= 1 && et_isel <= 5 ? et_isel - 1 : 3; }
+static u8 et_psel;    /* ETTR protects: 1 brightness, 2 all colours, 3 red, 4 green, 5 blue (0 = not set: all colours); saved as "C2" */
+static int et_prot(void) { return et_psel >= 1 && et_psel <= 5 ? et_psel - 1 : 1; }
 static u8 et_xsel;    /* ETTR brightening limit in EV, 1..5 (0 = not set: 2); saved as "X2" */
 static int et_bmax(void) { return 256 * (et_xsel >= 1 && et_xsel <= 5 ? et_xsel : 2); }
 static u8 et_dsel;    /* ETTR darkening limit in EV, 1..6 (0 = not set: 4); saved as "D4" */
@@ -299,8 +336,14 @@ static void save_state(void)
     line[i++] = ' '; line[i++] = 'D'; line[i++] = (char)('0' - et_bmin() / 256);
     line[i++] = ' '; line[i++] = 'M'; i += num((u32)et_mtenth(), line + i);
     line[i++] = ' '; line[i++] = 'T'; line[i++] = (char)('1' + et_tmode());
-    line[i++] = ' '; line[i++] = 'W'; line[i++] = (char)('0' + wh_usb);
-    while (i < 76) line[i++] = ' ';   /* "w" doesn't truncate: overwrite what an older, longer line left */
+    line[i++] = 'V'; line[i++] = (char)('0' + vf_set);       /* 0.9 ignores these two */
+    line[i++] = 'S'; line[i++] = (char)('1' + et_ign());
+    line[i++] = 'C'; line[i++] = (char)('1' + et_prot());
+    line[i++] = 'G'; line[i++] = (char)('0' + et_last);
+    line[i++] = 'F'; line[i++] = (char)('0' + fc_on);
+    line[i++] = 'K'; i += num(cur_grp, line + i);
+    line[i++] = 'H'; for (k = 0; k < 10; k++) line[i++] = (char)('0' + wh_map[k]);
+    while (i < 94) line[i++] = ' ';   /* "w" doesn't truncate: overwrite what an older, longer line left */
     line[i] = 0;
     if (fw_med_fopen(3, op) != 0) return;
     fw_med_fputs(2, pu);
@@ -333,13 +376,24 @@ static void load_state(void)   /* after load_lenses */
     if (q[0] == 'X' && q[1] >= '1' && q[1] <= '5') { et_xsel = (u8)(q[1] - '0'); q += 2; while (*q == ' ') q++; }
     if (q[0] == 'D' && q[1] >= '1' && q[1] <= '6') { et_dsel = (u8)(q[1] - '0'); q += 2; while (*q == ' ') q++; }
     if (q[0] == 'M' && is_digit(q[1])) { u32 v = (u32)(q[1] - '0'); if (is_digit(q[2])) v = v * 10 + (u32)(q[2] - '0'); if (v >= 1 && v <= 10) et_msel = (u8)v; while (is_digit(q[1])) q++; q++; while (*q == ' ') q++; }
-    if (q[0] == 'T' && q[1] >= '1' && q[1] <= '4') et_tsel = (u8)(q[1] - '0');
-    while (*q && *q != 'W' && *q != '\n') q++;
-    if (q[0] == 'W' && (q[1] == '0' || q[1] == '1')) wh_usb = (u8)(q[1] - '0');
+    if (q[0] == 'T' && q[1] >= '1' && q[1] <= '4') { et_tsel = (u8)(q[1] - '0'); q += 2; while (*q == ' ') q++; }
+    for (; *q && *q != '\n'; q++) {                /* the rest in any order */
+        if (q[0] == 'W' && q[1] == '1') wh_map[0] = 4;          /* up to 0.13: USB mode at the empty position */
+        if (q[0] == 'F' && (q[1] == '0' || q[1] == '1')) fc_on = q[1] == '1';
+        if (q[0] == 'G' && q[1] >= '0' && q[1] <= '3') et_last = (u8)(q[1] - '0');
+        if (q[0] == 'K' && is_digit(q[1])) { u32 v = (u32)(q[1] - '0'); if (is_digit(q[2])) v = v * 10 + (u32)(q[2] - '0'); if (v <= ngrp) cur_grp = (u8)v; }
+        if (q[0] == 'H') for (i = 0; i < 10 && q[1] >= '0' && q[1] < '0' + WH_FN; i++) wh_map[i] = (u8)(*++q - '0');
+        if (q[0] == 'V' && (q[1] == '0' || q[1] == '1')) vf_set = q[1] == '1';
+        if (q[0] == 'S' && q[1] >= '1' && q[1] <= '5') et_isel = (u8)(q[1] - '0');
+        if (q[0] == 'C' && q[1] >= '1' && q[1] <= '5') et_psel = (u8)(q[1] - '0');
+    }
     *p = 0;
     while (p > nm && p[-1] == ' ') *--p = 0;
-    for (i = 0; *nm && i < nlens; i++)
+    for (i = 0; cur_grp && *nm && i < nlens; i++) if (lenses[i].grp == cur_grp && streq(lenses[i].name, nm)) break;
+    if (!cur_grp || i == nlens) i = 0;            /* not (any more) in that group: the first one of this name, and its group */
+    for (; *nm && i < nlens; i++)
         if (streq(lenses[i].name, nm)) {
+            if (cur_grp) { cur_grp = lenses[i].grp; if (cur_grp) grp_last[cur_grp - 1] = (u8)(i + 1); }
             lens_sel = (int)i + 1;
             cur_f = (f >= lenses[i].fmax && f <= 450) ? (u16)f : lenses[i].fmax;
             cur_fl = lenses[i].zmin && fl >= lenses[i].zmin && fl <= lenses[i].focal ? (u16)fl : lenses[i].focal;
@@ -538,7 +592,7 @@ static u32 b_to(u32 site, u32 target) { return 0xEA000000u | (((target - site - 
  * (0x409A0544, 1064 bytes, only reachable by typing it in the serial shell) is overwritten with
  * "ldr pc,[pc,#-4]; .word target" pairs, one per distinct target. */
 #define VENEER_BASE  0x409A0544u
-#define NVENEER      24
+#define NVENEER      40      /* of 133 that fit */
 static u8 n_veneer;
 static u32 ven_tgt[NVENEER];
 static int in_range(u32 site, u32 target)
@@ -794,14 +848,33 @@ static const char *iso_apply(void)
     return e;
 }
 
-enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_ETTR, IT_ETD, IT_ETN, IT_ETX, IT_ETS, IT_ETDN, IT_ETMG, IT_SAVE, IT_REST, IT_UNDO, IT_AFSV, IT_AFRS, IT_AFUN, IT_BACK, IT_ETTX, IT_ZOOM, IT_OTH, IT_USB, IT_WH, IT_NONE };
+enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_ETTR, IT_ETD, IT_ETN, IT_ETX, IT_ETS, IT_ETDN, IT_ETMG, IT_SAVE, IT_REST, IT_UNDO, IT_AFSV, IT_AFRS, IT_AFUN, IT_BACK, IT_ETTX, IT_ZOOM, IT_OTH, IT_USB, IT_WH, IT_ETIG, IT_VFL, IT_ETPR, IT_WPOS, IT_WFUN, IT_GRP, IT_FOC, IT_FACE, IT_FNXT, IT_NONE };
 static void cfg_press(u32 w);
-static u8 es_on;      /* menu: a settings page is open: 1 ETTR, 2 backup */
+static u8 es_on;      /* menu: a settings page is open: 1 ETTR, 2 backup, 3 wheel, 4 focus */
 static u8 tab, row;
 static void et_reset(void);
+#ifdef VFLOG
+static u8 vf_n;
+static void vf_press(void);
+#endif
+static void lens_set(int n)            /* choose a lens, -1 = none */
+{
+    lens_sel = n + 1;
+    cur_f = n >= 0 ? lenses[n].fmax : 0;
+    cur_fl = n >= 0 ? (lenses[n].zmin ? lenses[n].zmin : lenses[n].focal) : 0;
+    if (cur_grp && n >= 0) grp_last[cur_grp - 1] = (u8)(n + 1);
+    if (hooks_on) set_sr_focal();
+}
+static u8 wh_pos;     /* menu: the position being set */
+static void wh_here(void);
 static void change(int d)
 {
-    if (sel == 13) {   /* IT_ETTR */ et_on = !et_on; et_reset(); mark_dirty(polls); return; }
+#ifdef VFLOG
+    if (sel == IT_VFL) { if (d > 0) vf_press(); return; }
+#endif
+    if (sel == 13) { u32 x = (et_on | vf_set << 1) + (d > 0 ? 1u : 3u); et_on = x & 1; vf_set = (x >> 1) & 1; if (x & 3) et_last = x & 3; et_reset(); mark_dirty(polls); return; }   /* IT_ETTR */
+    if (sel == IT_ETPR) { et_psel = (u8)((u32)(et_prot() + (d > 0 ? 1 : 4)) % 5 + 1); et_cap = (s16)et_bmax(); et_ceil = 0; mark_dirty(polls); return; }
+    if (sel == IT_ETIG) { et_isel = (u8)((u32)(et_ign() + (d > 0 ? 1 : 4)) % 5 + 1); mark_dirty(polls); return; }
     if (sel == IT_ETX) { int x = et_bmax() / 256 + (d > 0 ? 1 : -1); et_xsel = (u8)(x < 1 ? 5 : x > 5 ? 1 : x); mark_dirty(polls); return; }
     if (sel == IT_ETDN) { int x = -et_bmin() / 256 + (d > 0 ? -1 : 1); et_dsel = (u8)(x < 1 ? 6 : x > 6 ? 1 : x);   /* left: more negative */ mark_dirty(polls); return; }
     if (sel == IT_ZOOM) { if (d > 0) zl_open(); return; }
@@ -810,20 +883,31 @@ static void change(int d)
     if (sel == IT_ETMG) { int x = et_mtenth() + (d > 0 ? 1 : -1); et_msel = (u8)(x < 1 ? 10 : x > 10 ? 1 : x); mark_dirty(polls); return; }
     if (sel == IT_ETS) { if (d > 0) { es_on = 1; row = 0; } return; }
     if (sel == IT_USB) { usb_set(usb_get() != 1); return; }
-    if (sel == IT_WH) { wh_usb = !wh_usb; mark_dirty(polls); return; }
+    if (sel == IT_GRP) {                 /* the lens stays if it is in the new group, else the one last used there or its first */
+        int n;
+        if (!ngrp) return;
+        cur_grp = (u8)(d > 0 ? cur_grp < ngrp ? cur_grp + 1 : 0 : cur_grp ? cur_grp - 1 : ngrp);
+        mark_dirty(polls);
+        if (cur_lens < 0 || !cur_grp || lenses[cur_lens].grp == cur_grp) return;
+        n = (int)grp_last[cur_grp - 1] - 1;
+        if (n < 0) for (n = 0; n < (int)nlens && lenses[n].grp != cur_grp; n++) ;
+        lens_set(n < (int)nlens ? n : -1);
+        return;
+    }
+    if (sel == IT_FOC) { if (d > 0) { es_on = 4; row = 0; } return; }
+    if (sel == IT_FACE) { fc_on = !fc_on; mark_dirty(polls); return; }
+    if (sel == IT_WH) { if (d > 0) { es_on = 3; row = 0; wh_here(); } return; }
+    if (sel == IT_WPOS) { wh_pos = (u8)((wh_pos + (d > 0 ? 1 : 9)) % 10); return; }
+    if (sel == IT_WFUN) { wh_map[wh_pos] = (u8)((wh_map[wh_pos] + (d > 0 ? 1 : WH_FN - 1)) % WH_FN); mark_dirty(polls); return; }
     if (sel == IT_BACK) { if (d > 0) { es_on = 2; row = 0; } return; }
     if (sel >= IT_SAVE && sel <= IT_AFUN) { if (d > 0) cfg_press(sel - IT_SAVE + 1); return; }
     if (sel == 12) { iso_min = (u8)((iso_min + 3 + (d > 0 ? 2 : 1)) % 3);   /* left: lower (100 > 80 > 50), right: higher */ mark_dirty(polls); if (hooks_on) { const char *e = iso_apply(); if (e) msg = e; } return; }
     if (sel >= 5) { if (sel == 5) cal_choose(); else if (sel == 7) cal_target(); else if (sel == 11 && d > 0) ll_open();   /* IT_LL */ return; }   /* 8..10: config rows, read only */
     mark_dirty(polls);
     if (sel == 0) {
-        int n = cur_lens + d;
-        if (n < -1) n = (int)nlens - 1;
-        if (n >= (int)nlens) n = -1;
-        lens_sel = n + 1;
-        cur_f = n >= 0 ? lenses[n].fmax : 0;
-        cur_fl = n >= 0 ? (lenses[n].zmin ? lenses[n].zmin : lenses[n].focal) : 0;
-        if (hooks_on) set_sr_focal();
+        int n = cur_lens;
+        do { n += d; if (n < -1) n = (int)nlens - 1; if (n >= (int)nlens) n = -1; } while (n >= 0 && !lens_shown(n));
+        lens_set(n);
     } else if (sel == 1) {
         u16 st[8];
         u32 m, i;
@@ -972,48 +1056,64 @@ static void gfx_hide(void) { gfx_shown = 0; if (fb_old && OSD1_SA == (u32)fb) OS
  * screen at every poll. What was under it is kept per buffer and put back when the box goes. A pixel still
  * equal to what we drew is ours; anything else was redrawn by the camera and is the new background.
  * Only the buffer on screen or about to be shown is touched: an older one may have been given back. */
-#define OV_X 24
+#define GUI_MODE       (*(volatile u16 *)0x41225B6Cu)   /* mode manager 0x412221F0 + 0x397C */
+#define OV_X 24                      /* the usual place */
 #define OV_Y 56
+#define OV_AT(x, y) ((u32)(y) * SCR_W + (x))         /* x: a multiple of 8 (cache lines) */
 #define OV_W 256                     /* multiple of 8: whole cache lines */
 #define OV_H 32
 #define OV_N 3
 #define OV_KEEP 2u                   /* box pixel: leave the camera's (alpha 0, never drawn) */
-struct ov { u32 buf, last[OV_W * OV_H], under[OV_W * OV_H]; };
+struct ov { u32 buf, at, last[OV_W * OV_H], under[OV_W * OV_H]; };
 static struct ov *ov;                /* OV_N of them */
 static struct ov *ov_prev;           /* the one synced last = the screen before this one */
 static u32 *ov_img;                  /* the box as it should look */
 static u8 ov_on, ov_next;
+static u32 ov_at;                    /* place of the box: OV_AT(x, y) */
+static u8 ov_gui;                    /* only on screens of this GUI mode (0: any) */
 static volatile u8 ov_busy;
 static u8 ov_red;                    /* the text is a warning */
 #define fw_ov_inv ((void (*)(u32, u32))0x4091CCD0)      /* svc 13: clean+invalidate */
 static void ov_sync(u32 buf)
 {
     struct ov *o = 0, *pr = ov_prev;
-    u32 i, x, y, k;
+    u32 i, x, y, k, on = ov_on && (!ov_gui || GUI_MODE == ov_gui);
     if (!ov || ov_busy || buf < 0x40000000u || (buf & 7) || buf == (u32)fb) return;
     ov_busy = 1;
     for (i = 0; i < OV_N; i++) if (ov[i].buf == buf) o = &ov[i];
-    if (!o && !ov_on) { ov_busy = 0; return; }
+    if (!o && !on) { ov_busy = 0; return; }
+    if (o && o->at != ov_at) {         /* the box was elsewhere in this buffer: put back what is still ours */
+        for (y = k = 0; y < OV_H; y++) {
+            u32 *p = (u32 *)buf + o->at + y * SCR_W;
+            fw_ov_inv((u32)p, OV_W * 4);
+            for (x = 0; x < OV_W; x++, k++) if (p[x] == o->last[k]) p[x] = o->under[k];
+            fw_dclean((u32)p, OV_W * 4);
+        }
+        o->buf = 0; if (pr == o) pr = 0;
+        o = 0;
+        if (!on) { ov_busy = 0; return; }
+    }
+    if (pr && pr->at != ov_at) pr = 0;
     if (!o) {
         for (i = 0; i < OV_N; i++) if (!ov[i].buf) o = &ov[i];   /* a free one, else the oldest */
         if (!o) { o = &ov[ov_next]; ov_next = (u8)(ov_next + 1 < OV_N ? ov_next + 1 : 0); }
         if (pr == o) pr = 0;
-        o->buf = 0;
+        o->buf = 0; o->at = ov_at;
         for (k = 0; k < OV_W * OV_H; k++) o->last[k] = o->under[k] = 1;       /* nothing of ours yet (alpha 0, never drawn) */
     }
     if (pr == o) pr = 0;
     for (y = k = 0; y < OV_H; y++) {
-        u32 *p = (u32 *)buf + (OV_Y + y) * SCR_W + OV_X;
+        u32 *p = (u32 *)buf + ov_at + y * SCR_W;
         fw_ov_inv((u32)p, OV_W * 4);
         for (x = 0; x < OV_W; x++, k++) {
             u32 c = p[x];
             if (pr && c == pr->last[k]) o->under[k] = pr->under[k];   /* our box, copied from the last screen (or the same) */
             else if (c != o->last[k]) o->under[k] = c;          /* the camera's: new background */
-            p[x] = o->last[k] = ov_on && ov_img[k] != OV_KEEP ? ov_img[k] : o->under[k];
+            p[x] = o->last[k] = on && ov_img[k] != OV_KEEP ? ov_img[k] : o->under[k];
         }
         fw_dclean((u32)p, OV_W * 4);
     }
-    o->buf = ov_on ? buf : 0;
+    o->buf = on ? buf : 0;
     ov_prev = o;
     ov_busy = 0;
 }
@@ -1057,6 +1157,7 @@ static int ov_box(const char *t, u32 f, int bar)
     ov_sync(OSD1_SA);
     return 1;
 }
+static void ov_home(void) { ov_at = OV_AT(OV_X, OV_Y); ov_gui = 0; }
 /* messages in the box, for n polls (~0.1 s); they go before the ETTR text */
 static u8 ov_msg;                    /* a message is (to be) shown */
 static u16 ov_until;
@@ -1064,12 +1165,14 @@ static void ov_say(const char *t, u16 now, u32 n)
 {
     u8 red = ov_red;
     ov_red = 0;
+    ov_home();
     if (!ov_alloc() || !ov_box(t, 1, -1)) { ov_red = red; return; }
     ov_msg = 1; ov_until = (u16)(now + n);
 }
 static int ov_warn(const char *t, u16 now)        /* in red, until ov_warn_off() or another message */
 {
     ov_red = 1;
+    ov_home();
     if (!ov_alloc() || !ov_box(t, 1, -1)) { ov_red = 0; return 0; }
     ov_msg = 1; ov_until = (u16)(now + 30000);
     return 1;
@@ -1093,7 +1196,6 @@ static void sa_wrap(u8 *plane, u32 addr, u32 idx)
     fw_sa_set(plane, addr, idx);
 }
 
-#define GUI_MODE       (*(volatile u16 *)0x41225B6Cu)   /* mode manager 0x412221F0 + 0x397C */
 
 /* ---- AF fine adjustment: measure and suggest (reads memory only, writes nothing) ----
  * The AF processor's defocus for the selected point is an s16 at (*0x401803B0) + 0xB4 (A's memory):
@@ -1212,7 +1314,7 @@ static const u16 cfg_id[] = {        /* 0x8000: kept per slot */
 #define CFG_FULL  "C:\\K1\\SETFULL.TXT"
 static u32 shot_ms;                  /* MS_NOW at the last capture seen */
 static u8 shot_seen;
-static char cfg_msg[6][24];          /* menu values of save, restore, undo; the same for AF; empty = ">" */
+static char cfg_msg[7][24];          /* menu values of save, restore, undo; the same for AF; empty = ">" */
 static u8 cfg_arm;                   /* row asked once: 1 save, 2 restore, 3 undo; 4..6 the same for the AF values */
 static u32 cfg_t;
 static u8 cfg_req;                   /* job asked for: 1..6 */
@@ -1375,12 +1477,24 @@ static void cfg_press(u32 w)         /* w: 1 save, 2 restore, 3 undo; 4..6 AF. F
     }
     cfg_arm = (u8)w; cfg_t = MS_NOW;
 }
+#ifdef VFLOG
+static void vf_press(void)
+{
+    if (GUI_MODE == 281 || (shot_seen && MS_NOW - shot_ms < 15000)) cfg_put(cfg_msg[6], "wait 15 s after a shot");
+    else { cfg_put(cfg_msg[6], "writing ..."); cfg_req = 7; }
+}
+static const char *vf_write(void);
+#endif
 static void cfg_job(void)            /* from cfg_run, with the camera's tasks running; the result goes to the menu row */
 {
     u32 w = cfg_req, i;
     char *m = cfg_msg[w - 1];
     const char *e;
     cfg_req = 0;
+#ifdef VFLOG
+    if (w == 7) e = cfg_mem() ? vf_write() : "no memory";
+    else
+#endif
     if (!cfg_s1()) e = "no settings object";
     else if (w == 1) { e = cfg_save(CFG_FILE, 0); if (!e) cfg_full(); }
     else if (w == 4) e = cfg_save(CFG_AF, 1);
@@ -1389,7 +1503,7 @@ static void cfg_job(void)            /* from cfg_run, with the camera's tasks ru
         if (!e) e = cfg_load(cfg_file(w), w > 3);
     }
     if (e) cfg_put(m, e);
-    else if (w == 1 || w == 4) cfg_put(m, "saved");
+    else if (w == 1 || w == 4 || w == 7) cfg_put(m, w == 7 ? "written" : "saved");
     else if (w > 3) { i = af_diff(); af_put(); cfg_put(m + num(i, m), " restored"); }
     else { cfg_diff(1); cfg_put(m, "done: switch off and on"); }
 }
@@ -2050,7 +2164,7 @@ static void ac_step(void)                         /* every ~10 ms while it runs 
         ac_round(); return;
     case 2:                                       /* Live View comes up */
         if (m != AC_LV) { ac_lv0 = 0; if (t > 10000) ac_leave("AF CAL: NO LIVE VIEW"); return; }
-        if (!ac_lv0) ac_lv0 = MS_NOW | 1;
+        if (!ac_lv0) { ac_lv0 = MS_NOW; if (!ac_lv0) ac_lv0 = 1; return; }
         if (MS_NOW - ac_lv0 < 1300) return;
         ac_defocus(ac_back ? ac_back : ac_r & 1 ? -ac_away : ac_away); ac_back = 0;
         ac_next(3); return;
@@ -2450,10 +2564,14 @@ static void ll_move(int d)
 
 /* menu model: tabs of items; an item is an id handled by change() / item_value() */
 static const char *const tab_name[4] = { "lens", "shooting", "af adjust", "config" };
-static const u8 tab_items[4][7] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FZ, IT_PK, IT_ISO, IT_ETTR, IT_ETS, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_ZOOM, IT_OTH, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_BACK, IT_USB, IT_WH, IT_NONE } };
-static const char *const item_name[32] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "max brighten", "ETTR settings", "max darken", "safety margin", "save settings", "restore settings", "undo restore", "save af adjust", "restore af adjust", "undo af restore", "backup", "LV text", "zoom points", "other lenses", "USB mode", "wheel at off" };
+static const u8 tab_items[4][8] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FOC, IT_ISO, IT_ETTR, IT_ETS, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_ZOOM, IT_OTH, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_BACK, IT_USB, IT_WH,
+#ifdef VFLOG
+    IT_VFL,
+#endif
+    IT_NONE } };
+static const char *const item_name[41] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "max brighten", "ETTR settings", "max darken", "safety margin", "save settings", "restore settings", "undo restore", "save af adjust", "restore af adjust", "undo af restore", "backup", "LV text", "zoom points", "other lenses", "USB mode", "wheel", "ignore small", "vf log", "protect", "dial position", "wheel does", "group", "focus", "point on face", "next face" };
 #define KEYS_HELP "Hold Lock 1.5 s to open. Front dial: tab. Up/down: item. Rear dial or left/right: value. OK: run/confirm. Half-press, MENU, INFO or Lock close."
-static const char *const item_help[32] = {
+static const char *const item_help[41] = {
     "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
     "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
@@ -2465,11 +2583,11 @@ static const char *const item_help[32] = {
     KEYS_HELP, KEYS_HELP, KEYS_HELP,
     "The camera's AF Fine Adjustment values per lens (Apply One, up to 20). OK or right: open the list, to change or delete the value of any lens in it.",
     "Lowest ISO the dial offers. 80 is the sensor's real floor (a little more highlight room). 50, 64, 70 add exposure without lower gain: like ISO 80 shot brighter, less highlight room. Auto ISO stays at 100+.",
-    "Live View (stills and movie), P/Sv/Tv/Av/TAv: exposes to the right - the brightest part just below clipping, within the limits on the ETTR settings page (OK or right on the next row). Exposure compensation adds on top. LV shows ETTR and the shift.",
-    "ETTR test values: shift (1/256 EV, + = brighter), grid max, cells at the max, learned grid ceiling.",
-    "ETTR test counters: LV metering calls (A), second metering calls (B), clipping steps (s).",
+    "Exposes to the right: the brightest part just below clipping, within the limits on the ETTR settings page (next row). Live View (stills, movie), viewfinder (status screen: ETTR) or both. P/Sv/Tv/Av/TAv. Exposure compensation adds on top.",
+    "",
+    "",
     "How much brighter than normal metering ETTR may go: +1 to +5 EV.",
-    "OK or right: max brighten, max darken and safety margin. MENU, INFO or Lock: back.",
+    "OK or right: limits, safety margin, small highlights, LV text. MENU, INFO or Lock: back.",
     "How much darker than normal metering ETTR may go for highlights: -1 to -6 EV. Brighter highlights clip.",
     "Distance kept below raw clipping (0.1 to 1.0 EV). Light sources smaller than a metering cell (lamps, reflections) still clip.",
     "Saves the camera's settings (Custom 1-24 and 26, buttons, dials, AF, display, language, dates ...; also U1-U5) to K1\\SETTINGS.TXT, and a full copy to SETFULL.TXT (private: may hold name and Wi-Fi password). OK twice, then wait for \"saved\".",
@@ -2483,12 +2601,27 @@ static const char *const item_help[32] = {
     "For zooms: AF adjustment values at up to 6 focal lengths for the mounted lens, kept in K1\\AFZOOM.TXT. OK or right: open.",
     "The camera's Apply All value. With Apply One it is used for every lens that has no value of its own, also manual ones: a starting value for this body. It is not added to the saved lenses' values.",
     "What the camera is on the USB cable, as in its own menu: MSC = card reader, PTP = tethering (K-1 Mother). Used the next time the cable is plugged in.",
-    "Setting dial with the function dial at the empty position: nothing (as stock), or USB mode: every click changes between MSC and PTP, whichever way it is turned.",
-};
+    "What the setting dial does at each position of the function dial.",
+    "Viewfinder: bright spots up to this share of the metering area (lamps, sun, reflections) may clip and don't darken the picture. Off: the brightest metering cell decides.",
+#ifdef VFLOG
+    "Test: metering data of up to 16 viewfinder shots, kept in memory. OK writes them to a new file K1\\VF1_xxxx.TXT and clears them. Switching off loses what isn't written.",
+#else
+    "",
+#endif
+    "What ETTR keeps from clipping. All colours: red, green and blue in the RAW file. Red, green, blue: only that one. Brightness: the whole; strong colours may clip.",
+    "Position of the function dial. The page opens with the one it is at now.",
+    "Setting dial at this position: camera = as stock, nothing = clicks do nothing. Two-value settings change over on every click.",
+    "Lens group: the [name] lines in K1\\LENSES.TXT. The profile row steps through its lenses only; all = every lens.",
+    "Focus zoom, focus peaking, focus point on a face.",
+    "Viewfinder, AF area Select, good light: while metering, the point nearest to a face (or eye) is chosen, also for manual lenses. Your own point comes back when the face is gone.",
+    "" };
 #define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -30: delete. OK twice: write. MENU, INFO, Lock: back; half-press: close."
-static const u8 es_items[5] = { IT_ETX, IT_ETDN, IT_ETMG, IT_ETTX, IT_NONE };
+static const u8 es_items[7] = { IT_ETPR, IT_ETX, IT_ETDN, IT_ETMG, IT_ETIG, IT_ETTX, IT_NONE };
 static const u8 bk_items[7] = { IT_SAVE, IT_REST, IT_UNDO, IT_AFSV, IT_AFRS, IT_AFUN, IT_NONE };
-static const u8 *cur_items(void) { return es_on == 2 ? bk_items : es_on ? es_items : tab_items[tab]; }
+static const u8 wh_items[3] = { IT_WPOS, IT_WFUN, IT_NONE };
+static const u8 grp_items[4] = { IT_GRP, IT_LENS, IT_FOCAL, IT_NONE };    /* tab lens with groups in the file */
+static const u8 foc_items[4] = { IT_FZ, IT_PK, IT_FACE, IT_NONE };
+static const u8 *cur_items(void) { return es_on == 4 ? foc_items : !es_on && !tab && ngrp ? grp_items : es_on == 3 ? wh_items : es_on == 2 ? bk_items : es_on ? es_items : tab_items[tab]; }
 static u32 nrows(void) { const u8 *it = cur_items(); u32 n = 0; while (n < 6 && it[n] != IT_NONE) n++; return n; }
 static u32 steps10(int u, char *o, int sign)   /* units (2 per step) -> "+0.5" ("0.1" without sign) */
 {
@@ -2497,6 +2630,12 @@ static u32 steps10(int u, char *o, int sign)   /* units (2 per step) -> "+0.5" (
     i += num(t / 10, o + i); o[i++] = '.'; o[i++] = (char)('0' + t % 10);
     return i;
 }
+/* setting dial ("wheel"): the function dial's positions, code of each (0x4062F868), and what the wheel can do there */
+static const char wh_pname[10][6] = { "empty", "+/-", "ISO", "CH/CL", "BKT", "HDR", "grid", "SR", "crop", "Wi-Fi" };
+static const u8 wh_code[10] = { 0xF, 0xB, 3, 7, 5, 1, 9, 0xD, 0xC, 0xE };
+static const u8 wh_it[WH_FN] = { IT_NONE, IT_NONE, IT_ETTR, IT_ETPR, IT_USB, IT_LENS, IT_FOCAL, IT_AV, IT_PK, IT_ISO, IT_GRP, IT_FACE, IT_FNXT };   /* the index is saved */
+static const char *wh_fname(u32 f) { return f >= WH_FN || !f ? "camera" : f == 1 ? "nothing" : item_name[wh_it[f]]; }
+static int wh_fd; static void fc_step(int d, char *t); static void lc_wrap(u32 lock);
 static void item_value(u32 id, char *t)
 {
     const struct lens *l = cur_lens >= 0 ? &lenses[cur_lens] : 0;
@@ -2539,7 +2678,8 @@ static void item_value(u32 id, char *t)
         }
         break;
     case IT_VER: { const char *v = "K-1 MOD " K1MOD_VERSION "  fw 2.51"; while (*v) t[i++] = *v++; } break;
-    case IT_LP: i = num(nlens, t); { const char *v = " loaded"; while (*v) t[i++] = *v++; } break;
+    case IT_LP: i = num(nlens, t); { const char *v = " loaded"; while (*v) t[i++] = *v++; }
+        if (ngrp) { i += cfg_put(t + i, ", "); i += num(ngrp, t + i); i += cfg_put(t + i, ngrp == 1 ? " group" : " groups"); } break;
     case IT_PATCH: {        /* "installed  mf A/B sa N" (test counters) or "stopped N ERROR" */
         const char *v = !hooks_on ? (polls < INSTALL_POLLS ? "waiting" : "installing") : inst_err ? "stopped " : "installed";
         while (*v) t[i++] = *v++;
@@ -2547,26 +2687,32 @@ static void item_value(u32 id, char *t)
     } break;
     case IT_LL: { u32 s1 = *(volatile u32 *)0x4126F8C8u, c = s1 >= 0x41200000u && s1 < 0x48000000u && !(s1 & 3) ? *(volatile u16 *)(s1 + 0x618) : 0; i = num(c > 20 ? 20 : c, t); t[i++] = ' '; t[i++] = '>'; } break;
     case IT_PK: { const char *v = pk_steady ? "steady" : "blink"; while (v[i]) { t[i] = v[i]; i++; } } break;
-    case IT_ETTR: { const char *v = et_on ? "on" : "off"; while (v[i]) { t[i] = v[i]; i++; } } break;
+    case IT_ETTR: i = cfg_put(t, vf_set ? et_on ? "LV + viewfinder" : "viewfinder" : et_on ? "Live View" : "off"); break;
     case IT_ETX: i = (u32)snum(et_bmax() / 256, t); t[i++] = ' '; t[i++] = 'E'; t[i++] = 'V'; break;
     case IT_ETDN: i = (u32)snum(et_bmin() / 256, t); t[i++] = ' '; t[i++] = 'E'; t[i++] = 'V'; break;
     case IT_ETMG: { u32 m = (u32)et_mtenth(); t[i++] = (char)('0' + m / 10); t[i++] = '.'; t[i++] = (char)('0' + m % 10); t[i++] = ' '; t[i++] = 'E'; t[i++] = 'V'; } break;
     case IT_ETS: t[i++] = '>'; break;
     case IT_BACK: t[i++] = '>'; break;
     case IT_USB: i = usb_name(t); break;
-    case IT_WH: i = cfg_put(t, wh_usb ? "USB mode" : "nothing"); break;
+    case IT_GRP: {
+        u32 k, n = 0;
+        for (k = 0; k < nlens; k++) n += (u32)lens_shown((int)k);
+        i = cfg_put(t, cur_grp ? grp_name[cur_grp - 1] : ngrp ? "all" : "none"); t[i++] = ' '; t[i++] = '('; i += num(n, t + i); t[i++] = ')';
+        } break;
+    case IT_FOC: case IT_WH: t[i++] = '>'; break;
+    case IT_FACE: i = cfg_put(t, fc_on ? "on" : "off"); break;
+    case IT_FNXT: fc_step(wh_fd, t); return;
+    case IT_WPOS: i = cfg_put(t, wh_pname[wh_pos]); break;
+    case IT_WFUN: i = cfg_put(t, wh_fname(wh_map[wh_pos])); break;
+    case IT_ETPR: { static const char x[5][12] = { "brightness", "all colours", "red", "green", "blue" }; i = cfg_put(t, x[et_prot()]); } break;
+    case IT_ETIG: { static const char x[5][6] = { "off", "0.2 %", "0.5 %", "1 %", "2 %" }; i = cfg_put(t, x[et_ign()]); } break;
+#ifdef VFLOG
+    case IT_VFL: if (cfg_msg[6][0]) { i = cfg_put(t, cfg_msg[6]); if (!vf_n) break; t[i++] = ' '; t[i++] = ' '; } i += num(vf_n, t + i); i += cfg_put(t + i, " >"); break;
+#endif
     case IT_ZOOM: { u32 k, c = 0; for (k = 0; k < zp_n; k++) if (zp[k].ser == zl.ser && zp[k].id == zl.id) c++; if (c) { i = num(c, t); t[i++] = ' '; } t[i++] = '>'; } break;
     case IT_OTH: { u32 s1 = afa_s1(); if (s1) i = (u32)snum((s16)fw_afa_all(s1), t); if (cal_mode != 2) i += cfg_put(t + i, cal_mode ? " (apply all: every lens)" : " (off)"); } break;
     case IT_ETTX: { static const char x[4][7] = { "off", "2 s", "5 s", "always" }; const char *v = x[et_tmode()]; while (v[i]) { t[i] = v[i]; i++; } } break;
     case IT_SAVE: case IT_REST: case IT_UNDO: case IT_AFSV: case IT_AFRS: case IT_AFUN: { const char *v = cfg_msg[id - IT_SAVE][0] ? cfg_msg[id - IT_SAVE] : ">"; while (v[i]) { t[i] = v[i]; i++; } } break;
-    case IT_ETD:
-        t[i++] = 'b'; i += (u32)snum(et_b, t + i); t[i++] = ' '; t[i++] = 'm'; t[i++] = 'x'; i += num(et_mx, t + i);
-        t[i++] = ' '; t[i++] = 'c'; i += num(et_c, t + i); t[i++] = ' '; t[i++] = 'C'; i += num((u32)et_ceil, t + i);
-        break;
-    case IT_ETN:
-        t[i++] = 'A'; i += num(et_na % 100000, t + i); t[i++] = ' '; t[i++] = 'B'; i += num(et_nb % 100000, t + i);
-        t[i++] = ' '; t[i++] = 's'; i += num(et_nsat % 10000, t + i);
-        break;
     case IT_ISO: { const char *v = iso_min == 2 ? "50" : iso_min == 1 ? "80" : "100"; while (v[i]) { t[i] = v[i]; i++; } } break;
     }
     t[i] = 0;
@@ -2686,6 +2832,10 @@ static void gfx_draw(void)
         item_value(id, t);
         text(0, 330, y, t, sel_ ? C_DARK : C_ACC, SCR_W - 40);
     }
+    if (es_on == 3) for (i = 0; i < 10; i++) {          /* all positions at a glance */
+        int x = 44 + (int)(i / 5) * 330, y = 216 + (int)(i % 5) * 26; u32 c = i == wh_pos ? C_ACC : wh_map[i] ? C_TEXT : C_DIM;
+        text(1, x, y, wh_pname[i], c, x + 90); text(1, x + 96, y, wh_fname(wh_map[i]), c, x + 320);
+    }
     /* help */
     rect(24, 364, SCR_W - 48, 1, C_DIM);
     if (msg) text(1, 24, 374, msg, C_ACC, SCR_W - 24);
@@ -2780,14 +2930,18 @@ static void run_menu(void)
             gfx_draw();
             continue;
         }
-        if (gfx_ok && es_on && (e & 0x10) && !K_HALF) { row = es_on == 2 ? 3 : 5; es_on = 0; gfx_draw(); continue; }   /* settings page: back to its row */
+        if (gfx_ok && es_on && (e & 0x10) && !K_HALF) { row = es_on == 4 ? 1 : es_on == 2 ? 3 : es_on == 1 ? 4 : 5; es_on = 0; gfx_draw(); continue; }   /* settings page: back to its row */
         if (e & 0x10) break;
         if ((e & 0x20) && !rd) {           /* OK: runs an action row; on a value row it confirms and closes */
             u32 it = gfx_ok && nrows() ? cur_items()[row] : IT_NONE;
             if (it == IT_SET) { cal_wr_press(); gfx_draw(); continue; }
             if (it == IT_CAL && !cal_run && !ac_hand) { ac_start(); break; }
             if (it == IT_CAL) { u8 was = cal_run; cal_toggle(); if (!was && cal_run) break; gfx_draw(); continue; }
-            if (it == IT_LL || it == IT_ZOOM || it == IT_ETS || (it >= IT_SAVE && it <= IT_BACK)) e |= 0x08; else break;
+            if (
+#ifdef VFLOG
+                it == IT_VFL ||
+#endif
+                it == IT_LL || it == IT_ZOOM || it == IT_ETS || it == IT_WH || it == IT_FOC || (it >= IT_SAVE && it <= IT_BACK)) e |= 0x08; else break;
         }
         if (gfx_ok) {                      /* front dial: tab, up/down: item, rear dial or left/right: value */
             u32 n = nrows();
@@ -3402,11 +3556,38 @@ __attribute__((noinline, used)) static void et_step(int m, int mx, int c, int co
     if (d < -ET_DN) d = -ET_DN;
     et_b = (s16)(et_b + d);
 }
+#ifdef CLOG
+static void cl_alloc(void); static void cl_lv(u8 *ae); static void cl_vf(const u32 *const *p, u32 n, u32 bv, u32 er, int sh);
+static u32 cl_calls, cl_why, cl_what;  /* viewfinder frames seen; why the last one was refused, and the value */
+#endif
+/* Protect colours: the brightest cell of the chosen channels instead of the grid's brightness (green and red, no blue).
+ * src = [ae+4]: u16 columns, rows, +8 R, +0xC G1, +0x10 G2, +0x14 B: u16 per cell, before white balance, 12 bits; all
+ * channels have the raw file's scale (body, 4 subjects). A neutral cell has the grid value 256 * log2(G) + 114. */
+static int et_colour(u8 *ae, int *mx, int *c)
+{
+    static const u8 use[5] = { 0, 15, 1, 6, 8 };                 /* planes: bit 0 R, 1 G1, 2 G2, 3 B */
+    u32 src = *(volatile u32 *)(ae + 4), set = use[et_prot()], i, k, m = 0, n = 0, lim;
+    const volatile u16 *p[4];
+    if (!set || src < 0x41200000u || src >= 0xC0000000u || (src & 3)) return 0;
+    if (*(volatile u16 *)src != 32 || *(volatile u16 *)(src + 2) != 32) return 0;
+    for (i = 0; i < 4; i++) { u32 a = *(volatile u32 *)(src + 8 + 4 * i); if (a < 0x41200000u || a >= 0xC0000000u || (a & 1)) return 0; p[i] = (const volatile u16 *)a; }
+    for (i = 0; i < 4; i++) if (set >> i & 1) for (k = 0; k < 1024; k++) { u32 v = p[i][k]; if (v > m) m = v; }
+    if (m < 2) return 0;
+    lim = m - (m * 22 >> 10);                                    /* 8/256 EV below */
+    for (k = 0; k < 1024; k++) for (i = 0; i < 4; i++) if ((set >> i & 1) && p[i][k] >= lim) { n++; break; }
+    /* The grid's ceiling varies, so many cells at its maximum had to count as clipped; the planes end at 4095: an even
+     * bright sky below that isn't clipped (body: overcast sky, 0.4 EV too dark) */
+    *mx = log2q8(m) + 114; *c = m >= 3900 ? (int)n : 0;
+    return 1;
+}
 __attribute__((noinline, used)) static u32 ettr_hook(u8 *ae, u32 m, u32 which)
 {
     u32 now = MS_NOW, gap;
     if (which) et_nb++; else et_na++;
     if (!et_ceil) et_reset();                                    /* first call (bss) */
+#ifdef CLOG
+    if (!which && GUI_MODE == 3 && ram_obj((u32)ae, AE_VT)) cl_lv(ae);
+#endif
     if (!et_on || !ram_obj((u32)ae, AE_VT) || !et_dial_ok()) { et_reset(); return m; }
     if (which) return et_live ? m - (u32)(int)et_b : m;          /* second metering: the frozen shift */
     gap = now - et_t; et_t = now;
@@ -3418,8 +3599,10 @@ __attribute__((noinline, used)) static u32 ettr_hook(u8 *ae, u32 m, u32 which)
         if (!et_ptr(g)) { et_live = 0; return m; }
         if (et_ptr(mc)) md = *(volatile u32 *)(mc + 0xC) & 0xFF;
         if (gap > ET_GAP || md != et_mode) { et_restart(); et_mode = (u8)md; }
-        for (i = 0; i < 1024; i++) { v = ((volatile u32 *)g)[i]; if (v > 8191) v = 8191; if ((int)v > mx) mx = (int)v; }
-        for (i = 0; i < 1024; i++) { v = ((volatile u32 *)g)[i]; if (v > 8191) v = 8191; if ((int)v >= mx - 8) c++; }
+        if (!et_colour(ae, &mx, &c)) {
+            for (i = 0; i < 1024; i++) { v = ((volatile u32 *)g)[i]; if (v > 8191) v = 8191; if ((int)v > mx) mx = (int)v; }
+            for (i = 0; i < 1024; i++) { v = ((volatile u32 *)g)[i]; if (v > 8191) v = 8191; if ((int)v >= mx - 8) c++; }
+        }
         z = *(volatile int *)(ae + 0xC44);
         comp = z - ET_Z0;
         if (comp > 1536 || comp < -1536) comp = 0;
@@ -3461,18 +3644,334 @@ __attribute__((naked, used)) static void et_stub_b(void)
                      "pop {r1, r2, r3, r12, lr}\n"
                      "bx lr\n");
 }
+/* ---- viewfinder ETTR ----
+ * The metering sensor's frames (10-30 per s while the meter is on) end at 0x4049A0F8 `str r0,[r4,#0x150]` (Bv):
+ * r4 = as, r5 = d. Raw planes [d+8..0x14]: 30x45 cells, u32 sums of N = u16 [[d+0x18]+0xAC] samples of 0..255, in a
+ * second mapping of the RAM (0xBD2C....). as+0x140 target (32 of 255), +0x144 error = target - measured.
+ * Range: stock, a cell clips 3 EV above the metered level, about where the raw file does. While ETTR is on, the sensor
+ * runs 2 EV darker. Its exposure control 0x404992A4 steers the error to 0; the three places where that function reads
+ * the error take vf_bias off, so it settles 2 EV darker. Target and true error stay as they are, and the Bv formula
+ * (0x40498270) contains the error, so Bv stays right (body: within 0.2 EV).
+ * Shift: h = log2(P / 32) + error, P = the largest plane average of the brightest cell that isn't ignored. Body
+ * calibration (12 shots with raw files): raw clips 2.9 EV above the metered level at EC 0. Shift = 2.9 - margin - h,
+ * within max brighten / max darken; Bv is lowered by it (brighter); exposure compensation adds later. */
+#define VF_CELLS 1350
+static int vf_s;                     /* shift in use, 1/256 EV, + = brighter */
+static u32 vf_st;
+static u8 vf_on;                     /* the shift was applied to the last frame */
+static volatile u32 vf_bias;         /* 0 or 0x200; read by the stubs */
+/* One cell in the raw file's terms. The metering sensor's filters overlap differently (it reads red up to 1.7 EV too
+ * high, depending on the light), so raw R, G, B are mixed from its planes; fitted to 4 subjects (neutral, red, blue,
+ * lamplight: within 0.1 EV), scaled so that green keeps its value in daylight. A cell with a full plane counts as full. */
+static u32 vf_cell(const u32 *const *p, u32 k, u32 n)
+{
+    static const s16 mix[3][3] = { { 542, 54, 97 }, { 86, 823, 236 }, { 47, -24, 1052 } };
+    u32 i, w[4], full = 255 * n, pr = (u32)et_prot(), s = 0;
+    int v[3], o[3], a;
+    for (i = 0; i < 4; i++) if ((w[i] = p[i][k]) >= full) return full;      /* read once: the planes aren't cached */
+    while ((n >> s) > 4096) s++;
+    v[0] = (int)(w[0] >> s); v[1] = (int)((w[1] + w[2]) >> 1 >> s); v[2] = (int)(w[3] >> s);
+    for (i = 0; i < 3; i++) { o[i] = (mix[i][0] * v[0] + mix[i][1] * v[1] + mix[i][2] * v[2]) >> 10; if (o[i] < 0) o[i] = 0; }
+    if (pr == 0) a = ((o[0] + 2 * o[1] + o[2]) * 5) >> 4;        /* brightness; about green in daylight */
+    else if (pr == 1) { a = o[0]; if (o[1] > a) a = o[1]; if (o[2] > a) a = o[2]; }
+    else a = o[pr - 2];
+    return (u32)a << s;
+}
+static int vf_shift(const u32 *const *p, u32 n, int err)
+{
+    static const u8 ign[5] = { 0, 3, 7, 14, 27 };        /* cells of 1350 */
+    u32 top[28], k, i, j, a, c = ign[et_ign()];
+    int h, w;
+    for (i = 0; i <= c; i++) top[i] = 0;
+    for (k = 0; k < VF_CELLS; k++) {                     /* top[0..c]: the brightest cells, falling */
+        a = vf_cell(p, k, n);
+        if (a <= top[c]) continue;
+        for (j = c; j && top[j - 1] < a; j--) top[j] = top[j - 1];
+        top[j] = a;
+    }
+    a = top[c];
+    if (a > 255 * n) a = 255 * n;
+    a = udiv(a * 16, n);                                 /* average x 16; n is a u16: 255 * 65535 * 16 fits */
+    if (a < 16) a = 16;
+    h = log2q8(a) - 9 * 256 + err;                       /* 16 x 32 = 2^9 */
+    w = 742 - et_mtenth() * 256 / 10 - h;
+    if (w > et_bmax()) w = et_bmax();
+    if (w < et_bmin()) w = et_bmin();
+    if (MS_NOW - vf_st > 1500 || !vf_on) vf_s = w;       /* metering just started */
+    else { k = (u32)(w > vf_s ? w - vf_s : vf_s - w); if (k > 12) vf_s += (w - vf_s) / 4; }
+    vf_st = MS_NOW; vf_on = 1;
+    return vf_s;
+}
+#define VF_BIAS_STUB(name, load, rx, tmp) \
+__attribute__((naked, used)) static void name(void) \
+{ __asm__ volatile("push {" tmp "}\n" load "\n" "ldr " tmp ", =vf_bias\n" "ldr " tmp ", [" tmp "]\n" "sub " rx ", " rx ", " tmp "\n" "pop {" tmp "}\n" "bx lr\n" ".ltorg\n"); }
+VF_BIAS_STUB(vf_e1, "ldr r0, [r0, #0x14C]", "r0", "r1")
+VF_BIAS_STUB(vf_e2, "ldr r3, [r4, #0x14C]", "r3", "r1")
+VF_BIAS_STUB(vf_e3, "ldr r1, [r4, #0x144]", "r1", "r2")
+#ifdef VFLOG
+static void vf_log(u32 as, u32 bv, const u32 *const *p, u32 n, int sh);
+#endif
+/* returns the Bv to store */
+static void fc_hook(u32 as);
+#ifdef SCLOG
+static void sc_alloc(void); static void sc_hook(u32 as);
+#endif
+__attribute__((used)) static u32 vf_hook(u32 as, u32 bv, u32 d)
+{
+    const u32 *p[4];
+    u32 k, i, n, on = vf_set && et_dial_ok();
+    int sh = 0;
+#ifdef CLOG
+    cl_calls++; cl_why = 0;
+#define CL_WHY(r, v) (cl_why = (r), cl_what = (v))
+#else
+#define CL_WHY(r, v) (void)0
+#endif
+    for (i = 0; i < 4; i++) { p[i] = *(const u32 **)(d + 8 + 4 * i); if ((u32)p[i] < 0x41200000u || (u32)p[i] >= 0xC0000000u || ((u32)p[i] & 3)) { CL_WHY(1 + i, (u32)p[i]); goto off; } }
+    k = *(u32 *)(d + 0x18);
+    if (k < 0x41200000u || k >= 0x80000000u || (k & 3)) { CL_WHY(5, k); goto off; }
+    n = *(u16 *)(k + 0xAC);
+    if (!n) { CL_WHY(6, k); goto off; }
+    if (fc_on) fc_hook(as);
+#ifdef SCLOG
+    sc_hook(as);
+#endif
+    vf_bias = on ? 0x200 : 0;
+    if (on) sh = vf_shift(p, n, *(int *)(as + 0x144)); else vf_on = 0;
+#ifdef VFLOG
+    vf_log(as, bv, p, n, sh);
+#endif
+#ifdef CLOG
+    cl_vf(p, n, bv, *(u32 *)(as + 0x144), sh);
+#endif
+    return bv - (u32)sh;
+off:
+    vf_bias = 0; vf_on = 0;
+    return bv;
+}
+__attribute__((naked, used)) static void vf_stub(void)
+{
+    __asm__ volatile("push {r0, r1, r2, r3, r12, lr}\n"
+                     "mrs r12, cpsr\n"
+                     "push {r12, lr}\n"
+                     "mov r1, r0\n"
+                     "mov r0, r4\n"
+                     "mov r2, r5\n"
+                     "bl vf_hook\n"
+                     "str r0, [r4, #0x150]\n"
+                     "str r0, [sp, #8]\n"
+                     "pop {r12, lr}\n"
+                     "msr cpsr_f, r12\n"
+                     "pop {r0, r1, r2, r3, r12, lr}\n"
+                     "bx lr\n");
+}
+/* the single-frame metering path, 0x4049AC34: the same store, d in r9 */
+__attribute__((naked, used)) static void vf_stub2(void)
+{
+    __asm__ volatile("push {r0, r1, r2, r3, r12, lr}\n"
+                     "mrs r12, cpsr\n"
+                     "push {r12, lr}\n"
+                     "mov r1, r0\n"
+                     "mov r0, r4\n"
+                     "mov r2, r9\n"
+                     "bl vf_hook\n"
+                     "str r0, [r4, #0x150]\n"
+                     "str r0, [sp, #8]\n"
+                     "pop {r12, lr}\n"
+                     "msr cpsr_f, r12\n"
+                     "pop {r0, r1, r2, r3, r12, lr}\n"
+                     "bx lr\n");
+}
+#ifdef VFLOG
+/* ---- viewfinder metering log (test builds: K1_CFLAGS=-DVFLOG) ----
+ * The last frames are kept in a ring; at a capture (GUI mode 281: the ring stops by itself) the newest grid and
+ * the numbers of all ring frames go to an entry in memory. Written to the card only from the menu. */
+#define VF_RING  6
+#define VF_SHOTS 16
+struct vff { u32 t, bv, m, tg, er, n, g0, g1, g2; };
+struct vfe { u32 t, ms, ec, dial; struct vff f[VF_RING]; u8 g[2 * VF_CELLS]; };
+struct vfr { struct vff f; u8 g[2 * VF_CELLS]; };
+static struct vfr *vf_ring;
+static struct vfe *vf_e;
+static u8 vf_cur, vf_have, vf_in, vf_fn;
+static volatile u8 vf_hold;
+static void vf_log(u32 as, u32 bv, const u32 *const *p, u32 n, int sh)
+{
+    struct vfr *q;
+    const u32 *lg = *(const u32 **)(as + 0x24);
+    u32 k, i, a, rec = udiv(65536, n);
+    if (!vf_ring || vf_hold || GUI_MODE == 281 || (u32)lg < 0x41200000u || (u32)lg >= 0x80000000u || ((u32)lg & 3)) return;
+    i = vf_cur + 1u < VF_RING ? vf_cur + 1u : 0;
+    q = &vf_ring[i];
+    q->f.t = MS_NOW; q->f.bv = bv; q->f.n = n;
+    q->f.m = *(u32 *)(as + 0x13C); q->f.tg = *(u32 *)(as + 0x140); q->f.er = *(u32 *)(as + 0x144);
+    q->f.g0 = (u32)sh; q->f.g1 = *(u32 *)(as + 0x174); q->f.g2 = *(u32 *)(as + 0x178);
+    for (k = 0; k < VF_CELLS; k++) {
+        u32 y = lg[k] >> 4;
+        q->g[2 * k] = (u8)(y > 255 ? 255 : y);
+        a = p[0][k];
+        if (p[1][k] > a) a = p[1][k];
+        if (p[2][k] > a) a = p[2][k];
+        if (p[3][k] > a) a = p[3][k];
+        q->g[2 * k + 1] = (u8)(a >= 255 * n ? 255 : (a * rec) >> 16);
+    }
+    vf_cur = (u8)i; if (vf_have < VF_RING) vf_have++;
+}
+static void vf_alloc(void)
+{
+    struct vfr *q;
+    u32 b, i;
+    static u8 tried;
+    if (tried) return;
+    tried = 1;
+    b = fw_pool_alloc(*(u32 *)0x412011C4u, VF_RING * sizeof(struct vfr) + VF_SHOTS * sizeof(struct vfe) + 16, 0, 0);
+    if (b < 0x40000000u) return;
+    b = (b + 7) & ~7u;
+    vf_e = (struct vfe *)b;
+    q = (struct vfr *)(vf_e + VF_SHOTS);
+    for (i = 0; i < VF_RING; i++) q[i].f.t = 0;
+    vf_ring = q;
+}
+static void vf_poll(void)            /* every ~10 ms */
+{
+    struct vfe *x;
+    struct vfr *q;
+    u32 i, k;
+    char b[32];
+    if (GUI_MODE != 281) { vf_in = 0; return; }
+    if (vf_in) return;
+    vf_in = 1;
+    if (!vf_ring) return;
+    q = &vf_ring[vf_cur];
+    if (!vf_have || MS_NOW - q->f.t > 1500) return;      /* no metering just before: a Live View shot */
+    if (vf_n >= VF_SHOTS) { ov_say("VF LOG FULL: WRITE IT", polls, 30); return; }
+    vf_hold = 1;
+    x = &vf_e[vf_n];
+    x->t = MS_NOW;
+    k = cfg_s1();
+    x->ms = k ? fw_getset(k, 0x0DA, 0xFF) & 0xFF : 0xFF;
+    x->ec = k ? fw_getset(k, 0x2D, 0xFF) & 0xFF : 0xFF;
+    x->dial = KEYS[2] & 15;
+    for (i = 0, k = vf_cur; i < VF_RING; i++, k = k ? k - 1 : VF_RING - 1) x->f[i] = vf_ring[k].f;     /* newest first */
+    for (i = 0; i < 2 * VF_CELLS; i++) x->g[i] = q->g[i];
+    vf_n++; vf_have = 0;
+    vf_hold = 0;
+    i = cfg_put(b, "VF LOG "); num(vf_n, b + i);
+    ov_say(b, polls, 25);
+}
+static const char *vf_write(void)    /* a new file K1\VF<n>_<time>.TXT; the entries are cleared */
+{
+    char name[] = "C:\\K1\\VF1_0000.TXT", *l = cfg_buf;
+    const char *op[4] = { "MED_fopen", name, "w", 0 };
+    const char *pu[3] = { "MED_fputs", l, 0 };
+    const char *cl[2] = { "MED_fclose", 0 };
+    u32 e, i, j, k, n;
+    if (!vf_n) return "no shots yet";
+    vf_fn = (u8)(vf_fn >= 9 ? 1 : vf_fn + 1);
+    name[8] = (char)('0' + vf_fn); hexn((MS_NOW >> 6) & 0xFFFF, 4, name + 10);
+    if (fw_med_fopen(3, op) != 0) return "card error";
+    for (e = 0; e < vf_n; e++) {
+        const struct vfe *x = &vf_e[e];
+        n = cfg_put(l, "SHOT "); n += num(e + 1, l + n);
+        n += cfg_put(l + n, " t "); n += hexn(x->t, 8, l + n);
+        n += cfg_put(l + n, " mode "); n += hexn(x->ms, 2, l + n);
+        n += cfg_put(l + n, " ec "); n += hexn(x->ec, 2, l + n);
+        n += cfg_put(l + n, " dial "); n += hexn(x->dial, 1, l + n);
+        for (i = 0; i < VF_RING; i++) {
+            const u32 *w = &x->f[i].t;
+            n += cfg_put(l + n, "\nF");
+            for (k = 0; k < 9; k++) { l[n++] = ' '; n += hexn(w[k], 8, l + n); }
+        }
+        l[n] = 0;
+        fw_med_fputs(2, pu);
+        for (i = 0; i < 2 * VF_CELLS; ) {          /* a line per 30 cells */
+            for (n = 0, k = 0; k < 7 && i < 2 * VF_CELLS; k++) {
+                if (k) l[n++] = '\n';
+                for (j = 0; j < 60; j++) n += hexn(x->g[i++], 2, l + n);
+            }
+            l[n] = 0;
+            fw_med_fputs(2, pu);
+        }
+        fw_dly_tsk(20);
+    }
+    cfg_put(l, "END");
+    fw_med_fputs(2, pu);
+    fw_med_fclose(1, cl);
+    vf_n = 0;
+    return 0;
+}
+#endif
 static u8 et_shown, et_quiet, et_drawn;
 static s16 et_ann_b, et_val;
 static u16 et_osd_at;
+static void et_text(const char *s, int bb, int val)          /* "ETTR" or "ETTR -1.3" */
+{
+    char b[16];
+    u32 i = 0, a = ((u32)(bb < 0 ? -bb : bb) * 10 + 128) >> 8;
+    int v = !val ? 999 : bb < 0 ? -(int)a : (int)a;
+    if (et_drawn && v == et_val) { ov_sync(OSD1_SA); return; }     /* the camera may have drawn over it */
+    while (*s) b[i++] = *s++;
+    if (val) {
+        b[i++] = ' '; b[i++] = v < 0 ? '-' : '+';
+        i += num(udiv(a, 10), b + i); b[i++] = '.'; b[i++] = (char)('0' + (a - 10 * udiv(a, 10)));
+    }
+    b[i] = 0;
+    if (ov_box(b, 0, -1)) { et_drawn = 1; et_val = (s16)v; }
+}
+/* ---- viewfinder ETTR on the status screen ----
+ * "ETTR", with the shift while the meter is on. In a place the camera leaves empty: the field left of the metering
+ * mode, or else the top line. If the camera draws there, the box goes to the other place, or away. */
+#define VB_W 128
+static const u32 vb_at[2] = { OV_AT(48, 320), OV_AT(264, 10) };
+static u32 vb_px(u32 a, u32 b)       /* clearly different colours */
+{
+    u32 i;
+    for (i = 0; i < 24; i += 8) { int d = (int)(a >> i & 255) - (int)(b >> i & 255); if (d > 64 || d < -64) return 1; }
+    return 0;
+}
+static int vb_free(u32 at)
+{
+    u32 x, y, n = 0, *p = (u32 *)(OSD1_SA & ~7u);
+    if ((u32)p < 0x40000000u) return 0;
+    p += at;
+    for (y = 0; y < OV_H; y++, p += SCR_W) {
+        fw_ov_inv((u32)p, VB_W * 4);
+        for (x = 0; x < VB_W; x++) n += vb_px(p[x], p[0]);
+    }
+    return n < 8;
+}
+static int vb_step(void)             /* 1: the box is ours to handle */
+{
+    static u8 mine;
+    u32 k, i, n = 0;
+    if (!(vf_set && hooks_on && !inst_err && GUI_MODE == 1 && !cal_run && !gfx_shown && et_dial_ok())) {
+        if (!mine) return 0;
+        if (et_drawn && !ov_box(0, 0, -1)) return 1;
+        et_drawn = 0; mine = 0;
+        return 0;
+    }
+    if (!ov_alloc()) return 1;
+    if (et_drawn && mine && ov_prev && ov_prev->at == ov_at) {          /* has the camera drawn something under it? */
+        for (k = 0; k < OV_H; k++) for (i = 0; i < VB_W; i++) n += vb_px(ov_prev->under[k * OV_W + i], ov_prev->under[0]);
+        if (n >= 8) { if (ov_box(0, 0, -1)) et_drawn = 0; return 1; }
+    } else if (et_drawn && !mine) { if (ov_box(0, 0, -1)) et_drawn = 0; return 1; }
+    mine = 1;
+    if (!et_drawn) {
+        for (k = 0; k < 2 && !vb_free(vb_at[k]); k++) ;
+        if (k == 2) return 1;
+        ov_at = vb_at[k]; ov_gui = 1;
+    }
+    et_text("ETTR", vf_s, vf_on && MS_NOW - vf_st < 1500);
+    return 1;
+}
 /* from k1poll: "ETTR -1.3" in a box in LV. et_tsel: always, or for 2 / 5 s when ETTR starts working and after
  * the shift has moved by 1/3 EV or more since it was last announced, or never. While shown it follows the shift. */
 static void et_osd(void)
 {
-    char b[16];
-    u32 i = 0, a, m = (u32)et_tmode();
-    int v, bb = et_b;
-    const char *s = "ETTR ";
+    u32 m = (u32)et_tmode();
+    int bb = et_b;
     if (ov_msg) { et_drawn = 0; return; }       /* a message has the box */
+    if (vb_step()) return;
     if (!(m && et_on && et_live && GUI_MODE == 3 && MS_NOW - et_t < 1000 && !cal_run)) {
         if (et_drawn && ov_box(0, 0, -1)) et_drawn = 0;
         et_shown = 0;
@@ -3484,20 +3983,13 @@ static void et_osd(void)
     if (m == 3) et_shown = 1;
     if (!et_shown) { if (et_drawn && ov_box(0, 0, -1)) et_drawn = 0; return; }
     if (!ov_alloc()) return;
-    a = (u32)(bb < 0 ? -bb : bb) * 10 + 128;
-    a >>= 8;
-    v = bb < 0 ? -(int)a : (int)a;
-    if (et_drawn && v == et_val) { ov_sync(OSD1_SA); return; }     /* the camera may have drawn over it */
-    while (*s) b[i++] = *s++;
-    b[i++] = v < 0 ? '-' : '+';
-    i += num(udiv(a, 10), b + i); b[i++] = '.'; b[i++] = (char)('0' + (a - 10 * udiv(a, 10)));
-    b[i] = 0;
-    if (ov_box(b, 0, -1)) { et_drawn = 1; et_val = (s16)v; }
+    ov_home();
+    et_text("ETTR", bb, 1);
 }
 static int rm_param_wrap(u32 *op);
 static void rm_put_wrap(void *st, u32 *w, u32 off, u32 size, u32 n);
 static int wheel_wrap(u32 *gui, u32 *ev, u32 a2);
-#define NINST 39
+#define NINST 45
 static const char *install_step_tab(u32 n)
 {
     switch (n) {
@@ -3538,15 +4030,32 @@ static const char *install_step_tab(u32 n)
     case 29: return call_patch(0x405CF45C, b_to(0x405CF45C, 0x405525B4u), (u32)&sa_wrap, 0);
     case 30: return bl_patch(0x404210FC, 0x405B7804u, (u32)&add_after_a40c);   /* LensModel in JPEGs */
     case 31: return jpeg_setentry_install();                                  /* JPEG values: FNumber, LensModel */
-    case 32: return call_patch(0x40238F8C, 0xE5840C40u /* str r0,[r4,#0xC40] */, (u32)&et_stub_a, 1);   /* ETTR: LV metering */
-    case 33: return call_patch(0x40239524, 0xE5840C40u /* str r0,[r4,#0xC40] */, (u32)&et_stub_b, 1);   /* ETTR: second metering */
-    case 34: return bl_patch(0x408E7E1C, 0x405A71BCu, (u32)&rm_put_wrap);     /* AF adjustment over USB: the answer */
+    case 32:
+#ifdef CLOG
+        cl_alloc();
+#endif
+        return call_patch(0x40238F8C, 0xE5840C40u /* str r0,[r4,#0xC40] */, (u32)&et_stub_a, 1);   /* ETTR: LV metering */
+    case 39: return call_patch(0x404992AC, 0xE590014Cu /* ldr r0,[r0,#0x14c] */, (u32)&vf_e1, 1);     /* metering sensor exposure control */
+    case 40: return call_patch(0x40499310, 0xE594314Cu /* ldr r3,[r4,#0x14c] */, (u32)&vf_e2, 1);
+    case 41: return call_patch(0x40499474, 0xE5941144u /* ldr r1,[r4,#0x144] */, (u32)&vf_e3, 1);
     /* Viewfinder AF point with manual lenses: 0x403D9638 works out the AF area in use; for lens types 1 (K/M) and 2 (A)
      * it always gives 0 (centre). Without that branch they go the way of an AF lens at MF: Select with the chosen point. */
-    case 37: return patch_word(0x403D9684, 0x0A000009u, 0xE320F000u);
     /* MakerNote 0x000E (writer 0x4060653C) with manual focus: the camera skips the point and writes 0xFFFE. Without that
      * the selected point is recorded as with AF, and the zoom to the focus point has it in review and playback. */
-    case 38: return patch_word(0x4060656C, 0x0A000030u, 0xE320F000u);
+    case 44: return bl_patch(0x4047A1B4, 0x4064BB6Cu, (u32)&lc_wrap);          /* Live View: main face */
+    case 43: return patch_word(0x4060656C, 0x0A000030u, 0xE320F000u);
+    case 42: return patch_word(0x403D9684, 0x0A000009u, 0xE320F000u);
+    case 38: return call_patch(0x4049AC34, 0xE5840150u /* str r0,[r4,#0x150] */, (u32)&vf_stub2, 1);
+    case 37:
+#ifdef VFLOG
+        vf_alloc();
+#endif
+#ifdef SCLOG
+        sc_alloc();
+#endif
+        return call_patch(0x4049A0F8, 0xE5840150u /* str r0,[r4,#0x150] */, (u32)&vf_stub, 1);   /* ETTR: viewfinder metering */
+    case 33: return call_patch(0x40239524, 0xE5840C40u /* str r0,[r4,#0xC40] */, (u32)&et_stub_b, 1);   /* ETTR: second metering */
+    case 34: return bl_patch(0x408E7E1C, 0x405A71BCu, (u32)&rm_put_wrap);     /* AF adjustment over USB: the answer */
     case 36: return bl_patch(0x406865F4, 0x40681EC4u, (u32)&wheel_wrap);    /* setting dial */
     case 35: return bl_patch(0x408E7ED0, 0x405A66F4u, (u32)&rm_param_wrap);   /* ... and the order */
     }
@@ -3554,7 +4063,7 @@ static const char *install_step_tab(u32 n)
 }
 /* install order: the screen flips (steady progress box), then lowest ISO, the others, and USB last:
  * a cable plugged in earlier would take the camera into USB mode in the middle of the installation */
-static const u8 inst_order[NINST] = { 28, 29, 25, 0, 1, 31, 2, 3, 30, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 32, 33, 34, 35, 36, 37, 38, 26 };
+static const u8 inst_order[NINST] = { 28, 29, 25, 0, 1, 31, 2, 3, 30, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 26 };
 static const char *install_step(u32 n) { return n < NINST ? install_step_tab(inst_order[n]) : 0; }
 
 /* start-up: a progress bar from the module's start to the last patch, then a message for ~3 s */
@@ -3563,6 +4072,7 @@ static void prog(void)
     u32 a = (polls < INSTALL_POLLS ? polls : INSTALL_POLLS) + inst_step;
     if (GUI_MODE == 281 || PWR_OFF || !ov_alloc()) return;
     if (GUI_MODE == 3 && inst_step < 2) { if (ov_on) ov_box(0, 0, -1); return; }   /* LV flips all the time: only once sa_wrap (the first two steps) is in */
+    ov_home();
     ov_box("K-1 MOD", 1, (int)udiv(a * 100, INSTALL_POLLS + NINST));
 }
 static void ready_msg(const char *e)
@@ -3580,10 +4090,221 @@ static void ready_msg(const char *e)
 }
 /* ---- USB mode: setting 0x2B5 (global): 0 MSC, 1 PTP, the only two values the camera's menu has (item 0x409F3B70, values at 0x409F3B50); read when a cable
  * is plugged in. Setting dial: 0x40681EC4(gui, event) does what the function dial's position says; position code 0xF
- * (off, 0x4062F868) has no function there, so its clicks are free. The GUI task only counts them, k1poll does the rest. */
+ * (off, 0x4062F868) has no function there. wh_map says what the wheel does at each position; then the camera gets none of it. The GUI task only counts them, k1poll does the rest. */
 #define fw_wheel   ((int (*)(u32 *, u32 *, u32))0x40681EC4)
 #define fw_fdial   ((u32 (*)(u32))0x4062F868)
-static volatile u8 wh_n;     /* clicks so far; only the GUI task writes it */
+/* ---- the focus point goes to a face (viewfinder) ----
+ * The camera looks for faces in the metering sensor's picture (only in good light: full-resolution mode 0) and puts them in
+ * the packet for the AF core: as+0x10 = R, R+0x88 = packet, +6 number, 8 bytes each from +7: x (0-179), y (0-119), h, w, then
+ * two eyes x, y (0 = none); 0.2 mm per step, the picture is 180 x 120. The metering hook copies it, k1poll sets the point as the
+ * arrow keys do (0x4062C054) while the area is Select; the user's own point comes back when the face is gone. */
+#define FC_MAX 5
+#define FC_KEEP 3000                 /* ms without the face before the own point comes back (body: small faces drop out for up to ~2.4 s) */
+#define fw_pt_set   ((void (*)(u32, u32, u32))0x4062C054)   /* helper, index 0-32, 1 */
+#define fw_pt_get   ((u32 (*)(u32))0x4062C030)
+#define fw_pt_light ((void (*)(u32))0x4062C100)             /* red point for 0.2 s */
+#define fw_af_area_now ((u32 (*)(u32))0x4062B1E4)           /* 0 spot, 1 Select, 2-4 expanded, 5 zone, 6 auto */
+struct face { u8 x, y, h, w, e[4]; };
+static struct { volatile u32 seq, t; u32 n; struct face f[FC_MAX]; } fc_in;
+static u8 fc_hold, fc_own, fc_cur, fc_x, fc_y, fc_n; static u32 fc_seen, fc_moved, fc_rest, fc_seq;
+static volatile u32 fc_bad;
+static void fc_hook(u32 as)          /* metering task: copy the faces of the last packet */
+{
+    u32 r = *(u32 *)(as + 0x10), p, n, i; const volatile u8 *b; u8 *o = (u8 *)fc_in.f;
+    if (r < 0x41200000u || r >= 0x80000000u || (r & 3)) { fc_bad = r; return; }
+    p = *(u32 *)(r + 0x88);
+    if (p < 0x41200000u || p >= 0xC0000000u || (p & 3)) { fc_bad = p; return; }
+    b = (const volatile u8 *)p;
+    n = b[6];
+    if (n > FC_MAX) n = 0;
+    fc_in.seq++;                     /* odd: being written */
+    for (i = 0; i < 8 * n; i++) o[i] = b[7 + i];
+    fc_in.n = n; fc_in.t = MS_NOW;
+    fc_in.seq++;
+}
+static const u8 fc_mn[33] = { 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19, 23, 24, 25, 26, 27, 29, 30, 31, 32, 33, 13, 21, 6, 12, 14, 20, 22, 28 };   /* camera's index -> MakerNote point */
+static int fc_abs(int a) { return a < 0 ? -a : a; }
+static int fc_d2(int i, int x, int y)          /* point i to x, y: distance squared, 1/10 steps */
+{
+    const u16 *q = vf_tab[fc_mn[i] - 1];
+    int dx = ((int)q[0] * 18 - x * 100) / 10, dy = ((int)q[1] * 12 - y * 100) / 10;
+    return dx * dx + dy * dy;
+}
+static int fc_within(int i, const struct face *f, int a, int b)   /* is point i within a/b of the face's half size? */
+{
+    const u16 *q = vf_tab[fc_mn[i] - 1];
+    return fc_abs((int)q[0] * 18 / 100 - f->x) * 2 * b <= f->w * a && fc_abs((int)q[1] * 12 / 100 - f->y) * 2 * b <= f->h * a;
+}
+static int fc_has(const struct face *f) { return (f->e[0] && f->e[1]) || (f->e[2] && f->e[3]); }      /* an eye is known */
+static int fc_dist(int i, const struct face *f)     /* to the nearer eye, without one to the middle */
+{
+    int k, v = -1, t;
+    for (k = 0; k < 4; k += 2) if (f->e[k] && f->e[k + 1]) { t = fc_d2(i, f->e[k], f->e[k + 1]); if (v < 0 || t < v) v = t; }
+    return v < 0 ? fc_d2(i, f->x, f->y) : v;
+}
+static int fc_best(const struct face *f)     /* the point for a face; -1: none on it (a fifth more all round) */
+{
+    int i, best = -1, d = 0, v;
+    for (i = 0; i < 33; i++) if (fc_within(i, f, 6, 5)) { v = fc_dist(i, f); if (best < 0 || v < d) { best = i; d = v; } }
+    return best;
+}
+/* The point stays as long as it is well on the face: box and eyes jump about from frame to frame. It moves when it is
+ * off the face, or when an eye has been less than half as far from another point for a second. */
+static u32 fc_wt;
+static int fc_stay(const struct face *f, int cur, int p)
+{
+    int dc = fc_dist(cur, f), d = fc_dist(p, f);
+    if (cur == p) { fc_wt = 0; return 1; }
+    if (!fc_within(cur, f, 4, 5)) return fc_within(cur, f, 6, 5) && dc < d + d / 2 + 900;
+    if (!fc_has(f)) return 1;
+    if (dc <= 4 * d + 900) { fc_wt = 0; return 1; }
+    if (!fc_wt) { fc_wt = MS_NOW; if (!fc_wt) fc_wt = 1; }
+    return MS_NOW - fc_wt < 1000;
+}
+static int fc_copy(struct face *f)   /* a consistent copy; number of faces, -1: no metering now */
+{
+    u32 s, i, n, k; 
+    if (!fc_in.seq || MS_NOW - fc_in.t > 500) return -1;
+    for (k = 0; k < 4; k++) {
+        s = fc_in.seq; n = fc_in.n;
+        for (i = 0; i < 8 * FC_MAX; i++) ((u8 *)f)[i] = ((volatile u8 *)fc_in.f)[i];
+        if (!(s & 1) && s == fc_in.seq && n <= FC_MAX) return (int)n;
+    }
+    return 0;
+}
+static void fc_put(u32 i) { if (i < 33) { fw_pt_set((u32)HELPER, i, 1); fc_cur = (u8)i; } }
+static void fc_go(u32 i) { if (i != fc_cur) { fc_put(i); fw_pt_light((u32)HELPER); fc_moved = MS_NOW; fc_wt = 0; } }
+static void fc_take(void) { if (!fc_hold) { fc_own = (u8)fw_pt_get((u32)HELPER); fc_cur = fc_own; fc_hold = 1; fc_moved = MS_NOW - 1000; fc_wt = 0; } }
+static u8 fc_same;                   /* still the face the point was chosen for */
+static u8 fc_pick;                   /* chosen with the wheel: waited for longer */
+static void fc_back(void) { fc_pick = 0; if (fc_hold) { fc_hold = 0; if (fw_pt_get((u32)HELPER) == fc_cur) fc_put(fc_own); } }
+static int fc_near(const struct face *f, int n, int x, int y)   /* the face that was at x, y: the nearest, not too far; else -1 */
+{
+    int i, b = -1, d = 0;
+    for (i = 0; i < n; i++) { int v = fc_abs(f[i].x - x) + fc_abs(f[i].y - y); if (v <= f[i].w / 2 + 12 && (b < 0 || v < d)) { b = i; d = v; } }
+    return b;
+}
+/* The camera sees small faces only now and then, two hardly ever in the same frame: remember each for FC_KEEP. */
+static struct face fc_m[FC_MAX]; static u32 fc_mt[FC_MAX]; static u8 fc_mc;
+static void fc_old(void)             /* forget */
+{
+    u32 i, k = 0;
+    for (i = 0; i < fc_mc; i++) if (MS_NOW - fc_mt[i] <= FC_KEEP) { fc_m[k] = fc_m[i]; fc_mt[k] = fc_mt[i]; k++; }
+    fc_mc = (u8)k;
+}
+static void fc_note(const struct face *f, int n)
+{
+    int i, k; u32 j, o;
+    fc_old();
+    for (i = 0; i < n; i++) {
+        k = fc_near(fc_m, fc_mc, f[i].x, f[i].y);
+        if (k < 0 || (fc_mt[k] == MS_NOW && fc_abs(fc_m[k].x - f[i].x) > 2)) {      /* new, or its place is taken by another of this frame */
+            if (fc_mc < FC_MAX) k = fc_mc++;
+            else { for (o = 0, j = 1; j < FC_MAX; j++) if (MS_NOW - fc_mt[j] > MS_NOW - fc_mt[o]) o = j; k = (int)o; }
+        }
+        fc_m[k] = f[i]; fc_mt[k] = MS_NOW;
+    }
+}
+static void fc_poll(void)            /* every ~10 ms */
+{
+    struct face f[FC_MAX]; int n, k, p; u32 a, keep = fc_pick ? 10000 : FC_KEEP;
+    if (GUI_MODE == 281) return;                                       /* capture: nothing moves */
+    if (!fc_on || PWR_OFF || GUI_MODE != 1) { fc_back(); fc_n = 0; fc_mc = 0; return; }
+    if (fc_seq == fc_in.seq && !fc_hold) return;
+    a = fw_af_area_now((u32)HELPER);
+    if (a < 1 || a > 4) { fc_back(); fc_n = 0; fc_mc = 0; return; }
+    n = fc_copy(f);
+    fc_n = (u8)(n > 0 ? n : 0);
+    if (n > 0 && fc_seq != fc_in.seq) fc_note(f, n);
+    if (fc_hold && fw_pt_get((u32)HELPER) != fc_cur) { fc_hold = 0; fc_pick = 0; fc_rest = MS_NOW; if (!fc_rest) fc_rest = 1; }      /* moved by hand: leave it for 2 s */
+    if (fc_rest) { if (MS_NOW - fc_rest < 2000) return; fc_rest = 0; }
+    if (fc_seq == fc_in.seq || n <= 0) { if (fc_hold && MS_NOW - fc_seen > keep) fc_back(); fc_seq = fc_in.seq; return; }
+    fc_seq = fc_in.seq;
+    k = fc_near(f, n, fc_x, fc_y);
+    if (!fc_hold && (k < 0 || MS_NOW - fc_seen > 30000)) k = 0;        /* the one of a moment ago, else the camera's first */
+    if (k < 0) { if (MS_NOW - fc_seen <= keep) return; fc_pick = 0; fc_same = 0; k = 0; }
+    if (!fc_hold) fc_same = 0;
+    p = fc_best(&f[k]);
+    if (p < 0) { if (fc_hold && MS_NOW - fc_seen > keep) fc_back(); return; }      /* face outside the points */
+    fc_x = f[k].x; fc_y = f[k].y; fc_seen = MS_NOW;
+    k = fc_same ? fc_stay(&f[k], fc_cur, p) : 0;
+    fc_take();
+    if (!k && MS_NOW - fc_moved >= 250) fc_go((u32)p);
+    if (fc_cur == p) fc_same = 1;
+}
+/* Live View: the camera's own face detection in its own AF area mode. Its service writes count and main face under a lock that
+ * frame, AF and magnifier take to read them; we change the main face just before the lock is released. */
+#define fw_fds_unlock ((void (*)(u32))0x4064BB6C)
+#define LC_MAX 15
+static volatile u32 lc_want;         /* x | y << 16 of the face to go to, 0 none */
+static volatile u32 lc_t; static u32 lc_seen; static u16 lc_x, lc_y, lc_fx[LC_MAX], lc_fy[LC_MAX]; static volatile u8 lc_n, lc_main, lc_on;
+static u32 lc_ok(u32 a) { return a >= 0x41200000u && a < 0xC0000000u && !(a & 3); }
+static int lc_near(const volatile u32 *l, int n, int x, int y)
+{
+    int i, b = -1, d = 0;
+    for (i = 0; i < n; i++, l += 17) {
+        int w = (int)l[2], v = fc_abs((int)l[0] + w / 2 - x) + fc_abs((int)l[1] + (int)l[3] / 2 - y);
+        if (v <= w && (b < 0 || v < d)) { b = i; d = v; }
+    }
+    return b;
+}
+static void lc_wrap(u32 lock)        /* face service task, lock held */
+{
+    u32 s = lock - 0x128, c = *(u32 *)(s + 0xD4), l = *(u32 *)(s + 0xC8), q = lc_want; int n, i, k;
+    if (GUI_MODE == 3 && lc_ok(c) && lc_ok(l)) {
+        const volatile u32 *v = (const volatile u32 *)l;
+        n = *(volatile u16 *)(c + 0x50);
+        if (n > LC_MAX) n = 0;
+        if (q) { lc_want = 0; lc_x = (u16)q; lc_y = (u16)(q >> 16); lc_on = 1; lc_seen = MS_NOW; }
+        if (lc_on) {
+            k = lc_near(v, n, lc_x, lc_y);
+            if (k >= 0) { lc_x = (u16)(v[17 * k] + v[17 * k + 2] / 2); lc_y = (u16)(v[17 * k + 1] + v[17 * k + 3] / 2); lc_seen = MS_NOW; *(volatile u16 *)(c + 0x52) = (u16)k; }
+            else if (MS_NOW - lc_seen > 2000) lc_on = 0;               /* gone: the camera's choice again */
+        }
+        for (i = 0; i < n; i++) { lc_fx[i] = (u16)(v[17 * i] + v[17 * i + 2] / 2); lc_fy[i] = (u16)(v[17 * i + 1] + v[17 * i + 3] / 2); }
+        lc_main = (u8)*(volatile u16 *)(c + 0x52); lc_n = (u8)n; lc_t = MS_NOW;
+    } else lc_on = 0;
+    fw_fds_unlock(lock);
+}
+static void fc_step(int d, char *t)  /* setting dial: the next face to the right / left */
+{
+    int fx[LC_MAX], id[LC_MAX], n = 0, i, b = -1, w = -1, x, me = -1, c = 1, lv = GUI_MODE == 3; u32 j, a;
+    if (lv) {
+        if (MS_NOW - lc_t > 2000) { cfg_put(t, "AF area Face Detection"); return; }
+        n = lc_n;
+        for (i = 0; i < n; i++) { fx[i] = lc_fx[i] * 16 + i; id[i] = i; }
+        me = lc_main;
+    } else {
+        a = fw_af_area_now((u32)HELPER);
+        if (a < 1 || a > 4) { cfg_put(t, "AF area Select"); return; }
+        if (MS_NOW - fc_in.t > 2000) { cfg_put(t, "half-press first"); return; }
+        fc_old();
+        for (i = 0; i < fc_mc; i++) if (fc_best(&fc_m[i]) >= 0) { fx[n] = fc_m[i].x * 16 + i; id[n++] = i; }
+        if (fc_hold && (b = fc_near(fc_m, fc_mc, fc_x, fc_y)) >= 0) for (i = 0; i < n; i++) if (id[i] == b) me = i;
+        b = -1;
+    }
+    if (!n) { cfg_put(t, "none found"); return; }
+    x = me >= 0 && me < n ? fx[me] : fc_x * 16;
+    for (i = 0; i < n; i++) {
+        if (i == me) continue;
+        if ((fx[i] - x) * d > 0 && (b < 0 || (fx[i] - fx[b]) * d < 0)) b = i;        /* next one that way */
+        if (w < 0 || (fx[i] - fx[w]) * d < 0) w = i;                                  /* else round to the other end */
+    }
+    if (b < 0) b = w;
+    if (b < 0) b = 0;                /* the only one */
+    i = id[b];
+    if (lv) { lc_want = (u32)lc_fx[i] | (u32)lc_fy[i] << 16; if (!lc_want) lc_want = 1; lc_main = (u8)i; }
+    else {
+        fc_x = fc_m[i].x; fc_y = fc_m[i].y; fc_seen = MS_NOW; fc_rest = 0;
+        fc_take(); fc_pick = 1; fc_go((u32)fc_best(&fc_m[i]));
+    }
+    for (i = 0; i < n; i++) if (fx[i] < fx[b]) c++;                                   /* number from the left */
+    j = num((u32)c, t); t[j++] = '/'; j += num((u32)n, t + j); t[j] = 0;
+}
+static volatile u8 wh_n;     /* clicks so far; only the GUI task writes these */
+static volatile s8 wh_dir;
+static volatile u8 wh_at;    /* and what they are for (index of wh_it) */
+#define fw_wfunc ((void (*)(u32 *, u32))0x40680A24)
 static u32 usb_get(void) { u32 s1 = afa_s1(); return s1 ? fw_getset(s1, 0x2B5, 0xFF) : 0xFF; }
 static u32 usb_name(char *t)
 {
@@ -3596,24 +4317,44 @@ static void usb_set(u32 v)
     u32 s1 = afa_s1();
     if (s1 && fw_getset(s1, 0x2B5, 0xFF) != v) fw_set_put((void *)s1, 0x2B5, v, 0xFF);
 }
+static u32 wh_index(u32 code) { u32 i = 0; while (i < 10 && wh_code[i] != code) i++; return i; }
+static void wh_here(void) { u32 i = wh_index(fw_fdial((u32)HELPER)); wh_pos = (u8)(i < 10 ? i : 1); }
 static int wheel_wrap(u32 *gui, u32 *ev, u32 a2)
 {
     typedef int (*evf)(u32 *, u32);
-    if (wh_usb) {
-        if (((evf)((u32 *)ev[0])[7])(ev, 0x2C) && ((evf)((u32 *)ev[0])[6])(ev, 0x2C) && fw_fdial(gui[2]) == 0xF) wh_n++;
+    int n = ((evf)((u32 *)ev[0])[7])(ev, 0x2C);
+    if (n && ((evf)((u32 *)ev[0])[6])(ev, 0x2C)) {
+        u32 i = wh_index(fw_fdial(gui[2])), f = i < 10 ? wh_map[i] : 0;
+        if (f) {
+            if (f > 1) { wh_dir = (s8)(n > 0 ? 1 : -1); wh_at = (u8)f; wh_n++; }
+            /* the camera gets none of it: leave as 0x40681EC4 does at the empty position */
+            ((volatile u8 *)gui)[0xB8] = 0; gui[0xCC / 4] = (u32)(n > 4 ? 4 : n < -4 ? -4 : n);
+            fw_wfunc(gui, 0);
+            return 0;
+        }
     }
     return fw_wheel(gui, ev, a2);
 }
-static void wheel_poll(void)             /* every click changes over, whichever way */
+static void wheel_poll(void)             /* two values: every click changes over, whichever way; a scale follows the wheel */
 {
     static u8 seen;
-    char t[24];
-    u8 n = (u8)(wh_n - seen);
+    char t[96];
+    u8 n = (u8)(wh_n - seen), f = wh_at, old = sel; int d = wh_dir;
+    u32 i;
     if (!n) return;
     seen = (u8)(seen + n);
-    if (GUI_MODE != 1 && GUI_MODE != 3) return;
-    if (n & 1) usb_set(usb_get() != 1);
-    t[usb_name(t + cfg_put(t, "USB: ")) + 5] = 0;
+    if ((GUI_MODE != 1 && GUI_MODE != 3) || f < 2 || f >= WH_FN) return;
+    sel = wh_it[f];
+    if (sel == IT_ETTR) {                /* on and off; on = what it was last */
+        if (n & 1) { u32 x = et_on | vf_set << 1; if (x) { et_last = (u8)x; x = 0; } else x = et_last ? et_last : 3; et_on = x & 1; vf_set = x >> 1; et_reset(); mark_dirty(polls); }
+    } else if (sel == IT_ETPR || sel == IT_LENS || sel == IT_FOCAL || sel == IT_ISO || sel == IT_GRP) { if (n > 4) n = 4; while (n--) change(d); }
+    else if (sel == IT_FNXT) { wh_fd = d; if (!fc_on && GUI_MODE == 1) { fc_on = 1; mark_dirty(polls); } }
+    else if (n & 1) change(d);
+    if ((sel == IT_LENS || sel == IT_GRP) && hooks_on && cur_lens >= 0) { const char *e = exif_hook_install(); if (!e) e = lensmodel_install(); if (e) msg = e; }
+    i = cfg_put(t, item_name[sel]); i += cfg_put(t + i, ": ");
+    item_value(sel, t + i);
+    sel = old;
+    t[36] = 0;
     ov_say(t, polls, 40);
 }
 
@@ -3719,6 +4460,229 @@ static void rm_poll(void)
     if (o) rm_ord = 0;
 }
 
+#ifdef CLOG
+/* ---- colour log (test builds: K1_CFLAGS=-DCLOG) ----
+ * The metering planes (R, G1, G2, B per cell) of the last frame before a capture, from Live View (u16 planes) and from the
+ * viewfinder's metering sensor (u32 sums), are kept in memory and written to K1\COLOUR.TXT 16 s after the last picture.
+ * One byte per cell: 16 x log2(value); viewfinder values are brought to 16 x 255 first. */
+#define CL_CELLS 4800
+#define CL_SHOTS 12
+struct cls { u32 t, kind, cols, rows, n, bv, er, sh; u16 v[4][CL_CELLS]; };
+struct cle { u32 t, kind, cols, rows, n, bv, er, sh; u8 g[4][CL_CELLS]; };
+static struct cls *cl_s;             /* two snapshots: one is being filled */
+static struct cle *cl_e;
+static u8 cl_cur, cl_n, cl_in, cl_no; static volatile u8 cl_hold;
+static struct { u32 t, last, calls, why, what; } cl_m[CL_SHOTS]; static u8 cl_mn;   /* pictures without data */
+static u32 cl_bad;                   /* last pointer or size refused */
+static int cl_ok(u32 p, u32 a) { return p >= 0x41200000u && p < 0xC0000000u && !(p & (a - 1)); }
+static void cl_alloc(void)
+{
+    static u8 tried; u32 b;
+    if (tried) return;
+    tried = 1;
+    b = fw_pool_alloc(*(u32 *)0x412011C4u, 2 * sizeof(struct cls) + CL_SHOTS * sizeof(struct cle) + 16, 0, 0);
+    if (b < 0x40000000u) return;
+    b = (b + 7) & ~7u;
+    cl_e = (struct cle *)b;
+    { struct cls *q = (struct cls *)(cl_e + CL_SHOTS); q[0].t = q[1].t = 0; cl_s = q; }
+}
+static struct cls *cl_slot(void) { return !cl_s || cl_hold || GUI_MODE == 281 || MS_NOW - cl_s[cl_cur].t < 60 ? 0 : &cl_s[!cl_cur]; }
+static void cl_lv(u8 *ae)            /* Live View metering frame */
+{
+    u32 src = *(volatile u32 *)(ae + 4), i, k, n; struct cls *q = cl_slot();
+    if (!q) return;
+    if (!cl_ok(src, 4)) { cl_bad = src; return; }
+    q->cols = *(volatile u16 *)src; q->rows = *(volatile u16 *)(src + 2); n = q->cols * q->rows;
+    if (!n || n > CL_CELLS) { cl_bad = n; return; }
+    for (i = 0; i < 4; i++) {
+        const volatile u16 *p = *(const volatile u16 **)(src + 8 + 4 * i);
+        if (!cl_ok((u32)p, 2)) { cl_bad = (u32)p; return; }
+        for (k = 0; k < n; k++) q->v[i][k] = p[k];
+    }
+    q->kind = 1; q->n = 0; q->bv = *(volatile u32 *)(ae + 0xC40); q->er = (u32)(int)et_b; q->sh = (u32)et_live;
+    q->t = MS_NOW; cl_cur = !cl_cur;
+}
+static void cl_vf(const u32 *const *p, u32 n, u32 bv, u32 er, int sh)
+{
+    u32 i, k; struct cls *q = cl_slot();
+    if (!q) return;
+    for (i = 0; i < 4; i++) for (k = 0; k < VF_CELLS; k++) { u32 a = p[i][k]; if (a > 255 * n) a = 255 * n; q->v[i][k] = (u16)udiv(a * 16, n); }
+    q->kind = 2; q->cols = 30; q->rows = 45; q->n = n; q->bv = bv; q->er = er; q->sh = (u32)sh;
+    q->t = MS_NOW; cl_cur = !cl_cur;
+}
+static void cl_poll(void)            /* every ~10 ms */
+{
+    u32 i, k, n; char b[32];
+    if (GUI_MODE == 281) {
+        struct cls *q; struct cle *x;
+        if (cl_in) return;
+        cl_in = 1;
+        if (!cl_s) return;
+        q = &cl_s[cl_cur];
+        if (!q->t || MS_NOW - q->t > 3000 || cl_n >= CL_SHOTS) {
+            if (cl_mn < CL_SHOTS) { cl_m[cl_mn].t = MS_NOW; cl_m[cl_mn].last = q->t; cl_m[cl_mn].calls = cl_calls; cl_m[cl_mn].why = cl_why; cl_m[cl_mn++].what = cl_what; }
+            ov_say(cl_n >= CL_SHOTS ? "COLOUR LOG FULL" : "NO COLOUR DATA", polls, 25); return; }
+        cl_hold = 1;
+        x = &cl_e[cl_n];
+        for (i = 0; i < 8; i++) (&x->t)[i] = (&q->t)[i];
+        n = q->cols * q->rows;
+        for (i = 0; i < 4; i++) for (k = 0; k < n; k++) { u32 v = q->v[i][k]; x->g[i][k] = (u8)(v ? log2q8(v) >> 4 : 0); }
+        cl_n++; q->t = 0; cl_hold = 0;
+        i = cfg_put(b, "COLOUR "); i += num(cl_n, b + i); cfg_put(b + i, x->kind == 1 ? " LV" : " VF"); ov_say(b, polls, 25);
+        return;
+    }
+    cl_in = 0;
+    if ((!cl_n && !cl_mn) || ac_st || PWR_OFF || (GUI_MODE != 1 && GUI_MODE != 3) || K_HALF || K_AFB || MS_NOW - shot_ms < 16000) return;
+    {
+        static char l[300];
+        const char *op[4] = { "MED_fopen", "C:\\K1\\COLOUR.TXT", "a", 0 }, *pu[3] = { "MED_fputs", l, 0 }, *cl[2] = { "MED_fclose", 0 };
+        ov_say("WRITING COLOUR LOG", polls, 60);
+        if (fw_med_fopen(3, op) != 0) { op[2] = "w"; if (fw_med_fopen(3, op) != 0) { cl_n = cl_mn = 0; ov_say("COLOUR LOG: CARD ERROR", polls, 30); return; } }
+        for (n = 0; n < cl_n; n++) {
+            const struct cle *x = &cl_e[n];
+            u32 m = x->cols * x->rows, c;
+            i = cfg_put(l, "SHOT "); i += num(++cl_no, l + i); i += cfg_put(l + i, " f "); i += num((u32)fw_ap_f10(HELPER), l + i);
+            for (k = 0; k < 8; k++) { l[i++] = ' '; i += hexn((&x->t)[k], 8, l + i); }
+            l[i++] = ' '; i += hexn(cl_bad, 8, l + i); l[i++] = '\n'; l[i] = 0;
+            fw_med_fputs(2, pu);
+            for (k = 0; k < 4; k++) for (c = 0; c < m; ) {
+                for (i = 0; i < 240 && c < m; c++) i += hexn(x->g[k][c], 2, l + i);
+                l[i++] = '\n'; l[i] = 0;
+                fw_med_fputs(2, pu);
+            }
+            fw_dly_tsk(20);
+        }
+        for (n = 0; n < cl_mn; n++) {        /* time, time of the last frame kept, frames seen, reason, value */
+            i = cfg_put(l, "MISS");
+            for (k = 0; k < 5; k++) { l[i++] = ' '; i += hexn((&cl_m[n].t)[k], 8, l + i); }
+            l[i++] = '\n'; l[i] = 0;
+            fw_med_fputs(2, pu);
+        }
+        i = cfg_put(l, "END "); i += hexn(cl_calls, 8, l + i); l[i++] = '\n'; l[i] = 0; fw_med_fputs(2, pu);
+        fw_med_fclose(1, cl);
+        cl_n = cl_mn = 0;
+        ov_say("COLOUR LOG SAVED", polls, 25);
+    }
+}
+#endif
+#ifdef SCLOG
+/* ---- scene log (test builds: K1_CFLAGS=-DSCLOG), reads only ----
+ * From the viewfinder's metering hook: as+0x10 = R (AeSensorRGBToAFService), R+0x88 = the packet for the AF core (0x1C0 bytes),
+ * R+0xBC = svc (AeSensorService). Every change of faces / tracker / AF mode goes to a list in memory; at a capture also the
+ * packet, the service's fields and (twice) the sensor's raw frame and the 720 x 480 picture. K1\SCENE.TXT, 16 s after the last. */
+#define SC_EV 240
+#define SC_SH 8
+#define SC_IMG 100000u
+#define SC_B 30
+struct sce { u32 t; u8 b[SC_B]; };
+struct scs { u32 t, p[40]; u8 pk[0x1C0], fl[0x160], sv[0x40]; };
+static struct sce *sc_e; static struct scs *sc_s; static u8 *sc_i;
+static volatile u32 sc_r, sc_as; static volatile u8 sc_nf; static u8 sc_ns, sc_in, sc_ni, sc_no, sc_sh[2]; static u16 sc_ne; static u32 sc_calls, sc_why, sc_iw[2], sc_ih[2], sc_ia[4];
+static int sc_ok(u32 p) { return p >= 0x41200000u && p < 0xC0000000u && !(p & 3); }
+static void sc_alloc(void)
+{
+    static u8 tried; u32 b;
+    if (tried) return;
+    tried = 1;
+    b = fw_pool_alloc(*(u32 *)0x412011C4u, SC_EV * sizeof(struct sce) + SC_SH * sizeof(struct scs) + 4 * SC_IMG + 16, 0, 0);
+    if (b < 0x40000000u) return;
+    b = (b + 7) & ~7u;
+    sc_s = (struct scs *)b; sc_i = (u8 *)(sc_s + SC_SH); sc_e = (struct sce *)(sc_i + 4 * SC_IMG);
+}
+static void sc_hook(u32 as)          /* metering task, each frame */
+{
+    u32 r = *(u32 *)(as + 0x10), svc, pk, i, same = 1; u8 b[SC_B]; volatile u8 *m = KEYS;
+    sc_calls++;
+    if (!sc_e || !sc_ok(r)) { sc_why = 1; return; }
+    svc = *(u32 *)(r + 0xBC); pk = *(u32 *)(r + 0x88);
+    if (!sc_ok(svc) || !sc_ok(pk)) { sc_why = 2; return; }
+    sc_why = 0; sc_r = r; sc_as = as;
+    b[0] = *(u8 *)(pk + 6); b[1] = *(u8 *)(pk + 0x1B8); b[2] = (u8)fw_is_af((u32)HELPER); b[3] = (u8)((u32 (*)(u32))0x4062B1E4)((u32)HELPER);
+    b[4] = *(u8 *)(svc + 0x8CCF); b[5] = *(u8 *)(svc + 0x76); b[6] = *(u8 *)(svc + 0x93E0); b[7] = (u8)m[5];
+    for (i = 0; i < 8; i++) b[8 + i] = *(u8 *)(pk + 7 + i);                       /* first face */
+    b[16] = *(u8 *)(pk + 0x1B9); b[17] = *(u8 *)(pk + 0x1BC); b[18] = *(u8 *)(pk + 0x1BD); b[19] = *(u8 *)(*(u32 *)(r + 0x8C) + 0x204);
+    i = *(u32 *)(*(u32 *)(as + 0x10) + 0x7C);                                     /* d: sensor mode, samples per cell */
+    i = sc_ok(i) ? *(u32 *)(i + 0x18) : 0;
+    b[20] = sc_ok(i) ? *(u8 *)(i + 0x24) : 0xEE; b[21] = sc_ok(i) ? *(u8 *)(i + 0xAD) : 0xEE; b[22] = sc_ok(i) ? *(u8 *)(i + 0xAC) : 0xEE;
+    b[23] = *(u8 *)(as + 0x7C); b[24] = *(u8 *)(svc + 0x249); b[25] = (u8)(fc_on | fc_hold << 1 | (fc_rest ? 4 : 0) | vf_set << 3);
+    b[26] = fc_cur; b[27] = (u8)fw_pt_get((u32)HELPER); b[28] = fc_n; b[29] = (u8)(fc_bad ? 1 : 0);
+    sc_nf = b[0];
+    if (sc_ne) { for (i = 0; i < 7; i++) if (sc_e[sc_ne - 1].b[i] != b[i]) same = 0; for (i = 20; i < SC_B; i++) if (sc_e[sc_ne - 1].b[i] != b[i]) same = 0; if (MS_NOW - sc_e[sc_ne - 1].t > 1000) same = 0; } else same = 0;
+    if (!same && sc_ne < SC_EV) { for (i = 0; i < SC_B; i++) sc_e[sc_ne].b[i] = b[i]; sc_e[sc_ne].t = MS_NOW; sc_ne++; }
+}
+static void sc_image(u32 k, u32 a, u32 w, u32 h, u32 step)   /* 16-bit samples -> 8 bits, every step-th */
+{
+    const volatile u16 *p = (const volatile u16 *)a; u32 x, y, mx = 0, s = 0, n = 0; u8 *o = sc_i + k * SC_IMG;
+    sc_ia[k] = a;
+    if (!(k & 1)) { for (x = 0; x < w * h; x += 7) if (p[x] > mx) mx = p[x]; while ((mx >> s) > 255) s++; sc_sh[k >> 1] = (u8)s; }
+    for (y = 0; y < h; y += step) for (x = 0; x < w && n < SC_IMG; x += step) o[n++] = (u8)(p[y * w + x] >> s);
+}
+static void sc_shot(void)
+{
+    u32 r = sc_r, svc, pk, i, a, f; struct scs *x = &sc_s[sc_ns];
+    if (!sc_s || sc_ns >= SC_SH || !sc_ok(r)) return;
+    svc = *(u32 *)(r + 0xBC); pk = *(u32 *)(r + 0x88); x->t = MS_NOW;
+    for (i = 0; i < 0x1C0; i++) x->pk[i] = *(volatile u8 *)(pk + i);
+    f = *(u32 *)(r + 0x84);
+    for (i = 0; i < 0x160; i++) x->fl[i] = sc_ok(f) ? *(volatile u8 *)(f + i) : 0xEE;
+    a = *(u32 *)(svc + 0x8C88);
+    for (i = 0; i < 0x40; i++) x->sv[i] = sc_ok(a) ? *(volatile u8 *)(a + i) : 0xEE;
+    for (i = 0; i < 40; i++) x->p[i] = 0;
+    x->p[0] = sc_as; x->p[1] = r; x->p[2] = svc; x->p[3] = pk; x->p[4] = f; x->p[5] = *(u32 *)(r + 0x80); x->p[6] = *(u32 *)(svc + 0x8D68); x->p[7] = *(u32 *)(svc + 0x8C84);
+    for (i = 0; i < 4; i++) x->p[8 + i] = *(u32 *)(svc + 0x8CD0 + 4 * i);      /* raw frames */
+    for (i = 0; i < 8; i++) x->p[12 + i] = *(u32 *)(svc + 0x8CE4 + 4 * i);     /* +0xC: the 720 x 480 pictures */
+    for (i = 0; i < 4; i++) x->p[20 + i] = *(u32 *)(svc + 0x24C + 4 * i);      /* scales of the face list */
+    for (i = 0; i < 8; i++) x->p[24 + i] = *(u32 *)(svc + 0xEC + 4 * i);       /* face list as it comes in */
+    for (i = 0; i < 8; i++) x->p[32 + i] = *(u32 *)(svc + 0x2C8 + 4 * i);
+    if (sc_ni < 2) {
+        u32 w = *(u16 *)(x->sv + 0x1C), h = *(u16 *)(x->sv + 0x1E), q = x->p[6] & 3;
+        if (sc_ok(a) && w >= 60 && h >= 40 && w * h <= 4 * SC_IMG && sc_ok(x->p[8 + q])) {
+            u32 st = w * h > SC_IMG ? 2 : 1;
+            sc_iw[sc_ni] = (w + st - 1) >> (st - 1); sc_ih[sc_ni] = (h + st - 1) >> (st - 1); sc_image(2u * sc_ni, x->p[8 + q], w, h, st);
+        }
+        if (sc_ok(x->p[15 + sc_ni])) sc_image(2u * sc_ni + 1, x->p[15 + sc_ni], 720, 480, 2);
+        sc_ni++;
+    }
+    sc_ns++;
+}
+static char sc_l[300];
+static void sc_bytes(const u8 *p, u32 n)
+{
+    const char *pu[3] = { "MED_fputs", sc_l, 0 }; u32 i, c, k = 0;
+    for (c = 0; c < n; ) { for (i = 0; i < 240 && c < n; c++) i += hexn(p[c], 2, sc_l + i); sc_l[i++] = '\n'; sc_l[i] = 0; fw_med_fputs(2, pu); if (!(++k & 31)) fw_dly_tsk(5); }
+}
+static void sc_poll(void)            /* every ~10 ms */
+{
+    static u8 nf; u32 i, n, k; char t[24];
+    const char *op[4] = { "MED_fopen", "C:\\K1\\SCENE.TXT", "a", 0 }, *pu[3] = { "MED_fputs", sc_l, 0 }, *cl[2] = { "MED_fclose", 0 };
+    if (GUI_MODE == 281) { if (!sc_in) { sc_in = 1; sc_shot(); } return; }
+    sc_in = 0;
+    if (sc_nf != nf) { nf = sc_nf; i = cfg_put(t, "FACES: "); num(nf, t + i); ov_say(t, polls, 30); { static u32 bp; if (nf && MS_NOW - bp > 1500) { bp = MS_NOW; cal_beep(1); } } }
+    if (!sc_ns || ac_st || PWR_OFF || GUI_MODE != 1 || K_HALF || K_AFB || MS_NOW - shot_ms < 16000) return;
+    ov_say("WRITING SCENE LOG", polls, 300);
+    if (fw_med_fopen(3, op) != 0) { op[2] = "w"; if (fw_med_fopen(3, op) != 0) { sc_ns = 0; ov_say("SCENE LOG: CARD ERROR", polls, 30); return; } }
+    i = cfg_put(sc_l, "LOG "); i += num(++sc_no, sc_l + i); sc_l[i++] = ' '; i += hexn(sc_calls, 8, sc_l + i); sc_l[i++] = ' '; i += num(sc_why, sc_l + i); sc_l[i++] = '\n'; sc_l[i] = 0; fw_med_fputs(2, pu);
+    for (n = 0; n < sc_ne; n++) {
+        i = cfg_put(sc_l, "E "); i += hexn(sc_e[n].t, 8, sc_l + i);
+        for (k = 0; k < SC_B; k++) { sc_l[i++] = ' '; i += hexn(sc_e[n].b[k], 2, sc_l + i); }
+        sc_l[i++] = '\n'; sc_l[i] = 0; fw_med_fputs(2, pu);
+    }
+    for (n = 0; n < sc_ns; n++) {
+        i = cfg_put(sc_l, "SHOT "); i += hexn(sc_s[n].t, 8, sc_l + i); sc_l[i++] = '\n'; sc_l[i] = 0; fw_med_fputs(2, pu);
+        for (k = 0, i = 0; k < 40; k++) { i += hexn(sc_s[n].p[k], 8, sc_l + i); sc_l[i++] = (k % 20 == 19) ? '\n' : ' '; if (k % 20 == 19) { sc_l[i] = 0; fw_med_fputs(2, pu); i = 0; } }
+        sc_bytes(sc_s[n].pk, 0x1C0); sc_bytes(sc_s[n].fl, 0x160); sc_bytes(sc_s[n].sv, 0x40);
+    }
+    if (sc_no == 1) for (n = 0; n < 2u * sc_ni; n++) {
+        u32 w = n & 1 ? 360 : sc_iw[n >> 1], h = n & 1 ? 240 : sc_ih[n >> 1];
+        if (!sc_ia[n] || !w) continue;
+        i = cfg_put(sc_l, "IMG "); i += num(n, sc_l + i); sc_l[i++] = ' '; i += num(w, sc_l + i); sc_l[i++] = ' '; i += num(h, sc_l + i); sc_l[i++] = ' '; i += num(sc_sh[n >> 1], sc_l + i); sc_l[i++] = ' '; i += hexn(sc_ia[n], 8, sc_l + i); sc_l[i++] = '\n'; sc_l[i] = 0; fw_med_fputs(2, pu);
+        sc_bytes(sc_i + n * SC_IMG, w * h);
+    }
+    cfg_put(sc_l, "END\n"); fw_med_fputs(2, pu); fw_med_fclose(1, cl);
+    sc_ns = 0; sc_ne = 0;
+    ov_say("SCENE LOG SAVED", polls, 30);
+}
+#endif
 int k1poll(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -3751,7 +4715,17 @@ int k1poll(int argc, char **argv)
     td_poll();
     if (hooks_on) {          /* ~100 ms of 10 ms steps, so no rear-dial click is missed */
         u32 i;
-        for (i = 0; i < 10 && !(!PWR_OFF && K_HOT); i++) { rear_dial_step(); cal_step(); fw_dly_tsk(10); }
+        for (i = 0; i < 10 && !(!PWR_OFF && K_HOT); i++) { rear_dial_step(); cal_step(); fc_poll();
+#ifdef VFLOG
+            vf_poll();
+#endif
+#ifdef CLOG
+            cl_poll();
+#endif
+#ifdef SCLOG
+            sc_poll();
+#endif
+            fw_dly_tsk(10); }
     }
     if (ac_open && !ac_st) {               /* result of the automatic calibration: the menu opens on its row */
         u32 t = MS_NOW - ac_t;
