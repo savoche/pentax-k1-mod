@@ -848,10 +848,11 @@ static const char *iso_apply(void)
     return e;
 }
 
-enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_ETTR, IT_ETD, IT_ETN, IT_ETX, IT_ETS, IT_ETDN, IT_ETMG, IT_SAVE, IT_REST, IT_UNDO, IT_AFSV, IT_AFRS, IT_AFUN, IT_BACK, IT_ETTX, IT_ZOOM, IT_OTH, IT_USB, IT_WH, IT_ETIG, IT_VFL, IT_ETPR, IT_WPOS, IT_WFUN, IT_GRP, IT_FOC, IT_FACE, IT_FNXT, IT_NONE };
+enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_ETTR, IT_ETD, IT_ETN, IT_ETX, IT_ETS, IT_ETDN, IT_ETMG, IT_SAVE, IT_REST, IT_UNDO, IT_AFSV, IT_AFRS, IT_AFUN, IT_BACK, IT_ETTX, IT_ZOOM, IT_OTH, IT_USB, IT_WH, IT_ETIG, IT_VFL, IT_ETPR, IT_WPOS, IT_WFUN, IT_GRP, IT_FOC, IT_FACE, IT_FNXT, IT_ABOUT, IT_NONE };
 static void cfg_press(u32 w);
-static u8 es_on;      /* menu: a settings page is open: 1 ETTR, 2 backup, 3 wheel, 4 focus */
-static u8 tab, row;
+static u8 es_on;      /* menu: a page is open: 1 ETTR limits, 2 backup, 3 setting dial, 4 stored AF values, 5 about */
+static u8 tab, row, es_row;
+static void page(u32 n, int d) { if (d > 0) { es_on = (u8)n; es_row = row; row = 0; } }
 static void et_reset(void);
 #ifdef VFLOG
 static u8 vf_n;
@@ -881,7 +882,7 @@ static void change(int d)
     if (sel == IT_OTH) { oth_step(d); return; }
     if (sel == IT_ETTX) { int x = et_tmode() + (d > 0 ? 1 : 3); et_tsel = (u8)(x % 4 + 1); mark_dirty(polls); return; }
     if (sel == IT_ETMG) { int x = et_mtenth() + (d > 0 ? 1 : -1); et_msel = (u8)(x < 1 ? 10 : x > 10 ? 1 : x); mark_dirty(polls); return; }
-    if (sel == IT_ETS) { if (d > 0) { es_on = 1; row = 0; } return; }
+    if (sel == IT_ETS) { page(1, d); return; }
     if (sel == IT_USB) { usb_set(usb_get() != 1); return; }
     if (sel == IT_GRP) {                 /* the lens stays if it is in the new group, else the one last used there or its first */
         int n;
@@ -894,12 +895,13 @@ static void change(int d)
         lens_set(n < (int)nlens ? n : -1);
         return;
     }
-    if (sel == IT_FOC) { if (d > 0) { es_on = 4; row = 0; } return; }
+    if (sel == IT_FOC) { page(4, d); return; }
+    if (sel == IT_ABOUT) { page(5, d); return; }
     if (sel == IT_FACE) { fc_on = !fc_on; mark_dirty(polls); return; }
-    if (sel == IT_WH) { if (d > 0) { es_on = 3; row = 0; wh_here(); } return; }
+    if (sel == IT_WH) { page(3, d); if (d > 0) wh_here(); return; }
     if (sel == IT_WPOS) { wh_pos = (u8)((wh_pos + (d > 0 ? 1 : 9)) % 10); return; }
     if (sel == IT_WFUN) { wh_map[wh_pos] = (u8)((wh_map[wh_pos] + (d > 0 ? 1 : WH_FN - 1)) % WH_FN); mark_dirty(polls); return; }
-    if (sel == IT_BACK) { if (d > 0) { es_on = 2; row = 0; } return; }
+    if (sel == IT_BACK) { page(2, d); return; }
     if (sel >= IT_SAVE && sel <= IT_AFUN) { if (d > 0) cfg_press(sel - IT_SAVE + 1); return; }
     if (sel == 12) { iso_min = (u8)((iso_min + 3 + (d > 0 ? 2 : 1)) % 3);   /* left: lower (100 > 80 > 50), right: higher */ mark_dirty(polls); if (hooks_on) { const char *e = iso_apply(); if (e) msg = e; } return; }
     if (sel >= 5) { if (sel == 5) cal_choose(); else if (sel == 7) cal_target(); else if (sel == 11 && d > 0) ll_open();   /* IT_LL */ return; }   /* 8..10: config rows, read only */
@@ -2563,15 +2565,17 @@ static void ll_move(int d)
 }
 
 /* menu model: tabs of items; an item is an id handled by change() / item_value() */
-static const char *const tab_name[4] = { "lens", "shooting", "af adjust", "config" };
-static const u8 tab_items[4][8] = { { IT_LENS, IT_FOCAL, IT_NONE }, { IT_AV, IT_FOC, IT_ISO, IT_ETTR, IT_ETS, IT_NONE }, { IT_CAL, IT_RES, IT_SET, IT_LL, IT_ZOOM, IT_OTH, IT_NONE }, { IT_VER, IT_LP, IT_PATCH, IT_BACK, IT_USB, IT_WH,
+#define TABS 5
+static const char *const tab_name[TABS] = { "lens", "exposure", "focus", "AF tune", "setup" };
+static const u8 tab_items[TABS][6] = { { IT_LENS, IT_FOCAL, IT_AV, IT_NONE }, { IT_ETTR, IT_ETPR, IT_ETS, IT_ISO, IT_NONE }, { IT_FACE, IT_FZ, IT_PK, IT_NONE },
+    { IT_CAL, IT_RES, IT_SET, IT_FOC, IT_NONE }, { IT_WH, IT_USB, IT_BACK, IT_ABOUT,
 #ifdef VFLOG
     IT_VFL,
 #endif
     IT_NONE } };
-static const char *const item_name[41] = { "profile", "focal length", "av exposure", "focus zoom", "focus peaking", "calibrate", "result", "setting", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "max brighten", "ETTR settings", "max darken", "safety margin", "save settings", "restore settings", "undo restore", "save af adjust", "restore af adjust", "undo af restore", "backup", "LV text", "zoom points", "other lenses", "USB mode", "wheel", "ignore small", "vf log", "protect", "dial position", "wheel does", "group", "focus", "point on face", "next face" };
+static const char *const item_name[42] = { "profile", "focal length", "Av exposure", "zoom to point", "focus peaking", "calibrate", "result", "save value", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "max brighten", "ETTR limits", "max darken", "safety margin", "save settings", "restore settings", "undo restore", "save AF values", "restore AF values", "undo AF restore", "backup", "LV text", "zoom points", "default value", "USB mode", "setting dial", "ignore small", "vf log", "protect", "position", "function", "group", "stored values", "point on face", "next face", "about" };
 #define KEYS_HELP "Hold Lock 1.5 s to open. Front dial: tab. Up/down: item. Rear dial or left/right: value. OK: run/confirm. Half-press, MENU, INFO or Lock close."
-static const char *const item_help[41] = {
+static const char *const item_help[42] = {
     "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
     "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
@@ -2580,14 +2584,16 @@ static const char *const item_help[41] = {
     "Tripod, flat target at 50x focal length, wide open, centre point, good light. Automatic: lever AF, OK, hands off for 1-2 minutes. By hand (left/right), 3 rounds: LV, focus, lever MF, leave LV, half-press 3x.",
     "Automatic: the best value and how sure it is. By hand: how far the viewfinder AF is from the Live View focus, in steps, with the spread between rounds; under 0.5: nothing to change, a spread over 1: repeat.",
     "The value in use now. After a calibration the measured one: left/right chooses whole lens (all focal lengths, in the camera) or, for a zoom, only this focal length (zoom point). OK twice saves. * = beyond the camera menu's +-10.",
-    KEYS_HELP, KEYS_HELP, KEYS_HELP,
+    KEYS_HELP,
+    "Lenses and groups read from K1\\LENSES.TXT when the camera was switched on.",
+    "The mod's changes to the running firmware: installed 10-15 s after switching on, paused while this menu is open. Nothing is flashed. Stopped: switch off and on.",
     "The camera's AF Fine Adjustment values per lens (Apply One, up to 20). OK or right: open the list, to change or delete the value of any lens in it.",
     "Lowest ISO the dial offers. 80 is the sensor's real floor (a little more highlight room). 50, 64, 70 add exposure without lower gain: like ISO 80 shot brighter, less highlight room. Auto ISO stays at 100+.",
-    "Exposes to the right: the brightest part just below clipping, within the limits on the ETTR settings page (next row). Live View (stills, movie), viewfinder (status screen: ETTR) or both. P/Sv/Tv/Av/TAv. Exposure compensation adds on top.",
+    "Exposes to the right: the brightest part just below clipping, within the ETTR limits (below). Live View (stills, movie), viewfinder (status screen: ETTR) or both. P/Sv/Tv/Av/TAv. Exposure compensation adds on top.",
     "",
     "",
     "How much brighter than normal metering ETTR may go: +1 to +5 EV.",
-    "OK or right: limits, safety margin, small highlights, LV text. MENU, INFO or Lock: back.",
+    "OK or right: how much brighter or darker ETTR may go, safety margin, small highlights, LV text. MENU, INFO or Lock: back.",
     "How much darker than normal metering ETTR may go for highlights: -1 to -6 EV. Brighter highlights clip.",
     "Distance kept below raw clipping (0.1 to 1.0 EV). Light sources smaller than a metering cell (lamps, reflections) still clip.",
     "Saves the camera's settings (Custom 1-24 and 26, buttons, dials, AF, display, language, dates ...; also U1-U5) to K1\\SETTINGS.TXT, and a full copy to SETFULL.TXT (private: may hold name and Wi-Fi password). OK twice, then wait for \"saved\".",
@@ -2601,7 +2607,7 @@ static const char *const item_help[41] = {
     "For zooms: AF adjustment values at up to 6 focal lengths for the mounted lens, kept in K1\\AFZOOM.TXT. OK or right: open.",
     "The camera's Apply All value. With Apply One it is used for every lens that has no value of its own, also manual ones: a starting value for this body. It is not added to the saved lenses' values.",
     "What the camera is on the USB cable, as in its own menu: MSC = card reader, PTP = tethering (K-1 Mother). Used the next time the cable is plugged in.",
-    "What the setting dial does at each position of the function dial.",
+    "What the setting dial does at each position of the function dial. OK or right: open.",
     "Viewfinder: bright spots up to this share of the metering area (lamps, sun, reflections) may clip and don't darken the picture. Off: the brightest metering cell decides.",
 #ifdef VFLOG
     "Test: metering data of up to 16 viewfinder shots, kept in memory. OK writes them to a new file K1\\VF1_xxxx.TXT and clears them. Switching off loses what isn't written.",
@@ -2612,16 +2618,30 @@ static const char *const item_help[41] = {
     "Position of the function dial. The page opens with the one it is at now.",
     "Setting dial at this position: camera = as stock, nothing = clicks do nothing. Two-value settings change over on every click.",
     "Lens group: the [name] lines in K1\\LENSES.TXT. The profile row steps through its lenses only; all = every lens.",
-    "Focus zoom, focus peaking, focus point on a face.",
+    "AF Fine Adjustment kept in the camera: per lens, per focal length of a zoom, and the default for all other lenses. OK or right: open.",
     "Viewfinder, AF area Select, good light: while metering, the point nearest to a face (or eye) is chosen, also for manual lenses. Your own point comes back when the face is gone.",
-    "" };
+    "",
+    "Version, lens profiles and patch status. OK or right: open." };
 #define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -30: delete. OK twice: write. MENU, INFO, Lock: back; half-press: close."
-static const u8 es_items[7] = { IT_ETPR, IT_ETX, IT_ETDN, IT_ETMG, IT_ETIG, IT_ETTX, IT_NONE };
+static const u8 es_items[7] = { IT_ETX, IT_ETDN, IT_ETMG, IT_ETIG, IT_ETTX, IT_NONE };
 static const u8 bk_items[7] = { IT_SAVE, IT_REST, IT_UNDO, IT_AFSV, IT_AFRS, IT_AFUN, IT_NONE };
 static const u8 wh_items[3] = { IT_WPOS, IT_WFUN, IT_NONE };
-static const u8 grp_items[4] = { IT_GRP, IT_LENS, IT_FOCAL, IT_NONE };    /* tab lens with groups in the file */
-static const u8 foc_items[4] = { IT_FZ, IT_PK, IT_FACE, IT_NONE };
-static const u8 *cur_items(void) { return es_on == 4 ? foc_items : !es_on && !tab && ngrp ? grp_items : es_on == 3 ? wh_items : es_on == 2 ? bk_items : es_on ? es_items : tab_items[tab]; }
+static const u8 grp_items[5] = { IT_GRP, IT_LENS, IT_FOCAL, IT_AV, IT_NONE };    /* tab lens with groups in the file */
+static const u8 sto_items[4] = { IT_LL, IT_ZOOM, IT_OTH, IT_NONE };
+static const u8 abt_items[4] = { IT_VER, IT_LP, IT_PATCH, IT_NONE };
+static const u8 *const pages[5] = { es_items, bk_items, wh_items, sto_items, abt_items };
+static const u8 page_it[5] = { IT_ETS, IT_BACK, IT_WH, IT_FOC, IT_ABOUT };      /* the row that opens it */
+static const u8 *cur_items(void) { return es_on ? pages[es_on - 1] : !tab && ngrp ? grp_items : tab_items[tab]; }
+/* rows without effect now are shown dim (they can still be set): why, else 0 */
+static const char *row_idle(u32 id)
+{
+    if (id == IT_AV && (cur_lens < 0 || lenses[cur_lens].type != 'S')) return "Not used now: only for an S profile (K/M lens). ";
+    if (id == IT_FOCAL && cur_lens < 0) return "Not used now: no lens profile chosen. ";
+    if ((id == IT_ETPR || id == IT_ETS) && !et_on && !vf_set) return "Not used now: ETTR is off. ";
+    if (id == IT_ETIG && !vf_set) return "Not used now: ETTR isn't on for the viewfinder. ";
+    if (id == IT_ETTX && !et_on) return "Not used now: ETTR isn't on for Live View. ";
+    return 0;
+}
 static u32 nrows(void) { const u8 *it = cur_items(); u32 n = 0; while (n < 6 && it[n] != IT_NONE) n++; return n; }
 static u32 steps10(int u, char *o, int sign)   /* units (2 per step) -> "+0.5" ("0.1" without sign) */
 {
@@ -2699,7 +2719,7 @@ static void item_value(u32 id, char *t)
         for (k = 0; k < nlens; k++) n += (u32)lens_shown((int)k);
         i = cfg_put(t, cur_grp ? grp_name[cur_grp - 1] : ngrp ? "all" : "none"); t[i++] = ' '; t[i++] = '('; i += num(n, t + i); t[i++] = ')';
         } break;
-    case IT_FOC: case IT_WH: t[i++] = '>'; break;
+    case IT_FOC: case IT_WH: case IT_ABOUT: t[i++] = '>'; break;
     case IT_FACE: i = cfg_put(t, fc_on ? "on" : "off"); break;
     case IT_FNXT: fc_step(wh_fd, t); return;
     case IT_WPOS: i = cfg_put(t, wh_pname[wh_pos]); break;
@@ -2733,7 +2753,7 @@ static void ll_draw(void)
     char t[72];
     if (!ll_n) {
         text(0, 44, 120, "no lenses saved", C_TEXT, SCR_W - 40);
-        text_wrap(44, 160, SCR_W - 88, "Camera: Custom menu > AF Fine Adjustment > Apply One, or the af adjust write row.", C_DIM, 3);
+        text_wrap(44, 160, SCR_W - 88, "Camera: Custom menu > AF Fine Adjustment > Apply One, or AF tune > save value.", C_DIM, 3);
     }
     if (ll_sel < ll_top) ll_top = ll_sel;
     if (ll_sel >= ll_top + LL_ROWS) ll_top = (u8)(ll_sel - LL_ROWS + 1);
@@ -2804,33 +2824,35 @@ static void zl_draw(void)
 static void gfx_draw(void)
 {
     u32 i, n = nrows();
-    char t[40];
+    char t[360];
     rect(0, 0, SCR_W, SCR_H, C_BG);
-    /* header */
+    /* header: version, where we are, the keys that matter here */
     text(0, 24, 10, "K-1 MOD", C_ACC, 300);
-    text(1, 24 + 8 * fnt[0].cw, 15, "// settings", C_DIM, 400);
-    { const char *v = "v" K1MOD_VERSION "  fw 2.51"; text(1, SCR_W - 24 - tlen(v) * fnt[1].cw, 15, v, C_DIM, SCR_W); }
+    {   const char *v = es_on || ll_on ? "MENU: back" : "front dial: tab   rear dial: value";
+        int x = 24 + 8 * fnt[0].cw; u32 k = cfg_put(t, K1MOD_VERSION);
+        if (es_on) { k += cfg_put(t + k, "  > "); k += cfg_put(t + k, item_name[page_it[es_on - 1]]); }
+        if (ll_on) { k += cfg_put(t + k, "  > "); k += cfg_put(t + k, item_name[ll_on == 2 ? IT_ZOOM : IT_LL]); }
+        text(1, x, 15, t, C_DIM, SCR_W - 24 - 11 * fnt[1].cw);
+        text(1, SCR_W - 24 - tlen(v) * fnt[1].cw, 15, v, C_DIM, SCR_W); }
     rect(24, 44, SCR_W - 48, 2, C_ACC);
     /* tabs */
-    for (i = 0; i < 4; i++) {
-        int x = 24 + (int)i * 170, w = 162;
-        t[0] = '0'; t[1] = (char)('1' + i); t[2] = 0;
+    for (i = 0; i < TABS; i++) {
+        int x = 24 + (int)i * 136, w = 128;
         if (i == tab) rect(x, 56, w, 38, C_ACC); else frame(x, 56, w, 38, C_DIM);
-        text(1, x + 8, 66, t, i == tab ? C_DARK : C_DIM, x + w);
-        text(0, x + 8 + 3 * fnt[1].cw, 62, tab_name[i], i == tab ? C_DARK : C_TEXT, x + w);
+        text(0, x + (w - tlen(tab_name[i]) * fnt[0].cw) / 2, 62, tab_name[i], i == tab ? C_DARK : C_TEXT, x + w);
     }
     /* content */
     frame(24, 104, SCR_W - 48, 250, C_DIM);
     if (ll_on) { if (ll_on == 2) zl_draw(); else ll_draw(); gfx_show(); return; }
     for (i = 0; i < n; i++) {
         u32 id = cur_items()[i];
-        int y = 116 + (int)i * 40, sel_ = i == row;
+        int y = 116 + (int)i * 40, sel_ = i == row; u32 idle = row_idle(id) != 0;
         if (sel_) rect(32, y - 4, SCR_W - 64, 36, C_ACC);
         t[0] = '0'; t[1] = (char)('1' + i); t[2] = 0;
         text(1, 44, y + 4, t, sel_ ? C_DARK : C_DIM, 80);
-        text(0, 80, y, item_name[id], sel_ ? C_DARK : C_TEXT, 330);
+        text(0, 80, y, id == IT_SET && (!cal_have || cal_run) ? "value now" : item_name[id], sel_ ? C_DARK : idle ? C_DIM : C_TEXT, 330);
         item_value(id, t);
-        text(0, 330, y, t, sel_ ? C_DARK : C_ACC, SCR_W - 40);
+        text(0, 330, y, t, sel_ ? C_DARK : idle ? C_DIM : C_ACC, SCR_W - 40);
     }
     if (es_on == 3) for (i = 0; i < 10; i++) {          /* all positions at a glance */
         int x = 44 + (int)(i / 5) * 330, y = 216 + (int)(i % 5) * 26; u32 c = i == wh_pos ? C_ACC : wh_map[i] ? C_TEXT : C_DIM;
@@ -2839,7 +2861,7 @@ static void gfx_draw(void)
     /* help */
     rect(24, 364, SCR_W - 48, 1, C_DIM);
     if (msg) text(1, 24, 374, msg, C_ACC, SCR_W - 24);
-    else if (n) text_wrap(24, 374, SCR_W - 48, item_help[cur_items()[row]], C_TEXT, 4);
+    else if (n) { u32 id = cur_items()[row], k = row_idle(id) ? cfg_put(t, row_idle(id)) : 0; cfg_put(t + k, item_help[id]); text_wrap(24, 374, SCR_W - 48, t, C_TEXT, 4); }
     else text_wrap(24, 374, SCR_W - 48, KEYS_HELP, C_TEXT, 4);
     gfx_show();
 }
@@ -2901,7 +2923,7 @@ static void run_menu(void)
         u32 s1 = *(volatile u32 *)0x4126F8C8u;
         if (zp_n) zl_lens();
         /* camera setting 0x189 "Save Menu Location" (Custom 4, item 23): 1 = save, 0 = reset (menu opens on the first tab) */
-        if (goto_res) { tab = 2; row = cal_have ? 2 : 1; goto_res = 0; }
+        if (goto_res) { tab = 3; row = cal_have ? 2 : 1; goto_res = 0; }
         else if (!(s1 >= 0x41200000u && s1 < 0x48000000u && !(s1 & 3) && (fw_getset(s1, 0x189, 0xFF) & 0xFF) == 1)) { tab = 0; row = 0; }
         gfx_draw();
     }
@@ -2930,7 +2952,7 @@ static void run_menu(void)
             gfx_draw();
             continue;
         }
-        if (gfx_ok && es_on && (e & 0x10) && !K_HALF) { row = es_on == 4 ? 1 : es_on == 2 ? 3 : es_on == 1 ? 4 : 5; es_on = 0; gfx_draw(); continue; }   /* settings page: back to its row */
+        if (gfx_ok && es_on && (e & 0x10) && !K_HALF) { row = es_row; es_on = 0; gfx_draw(); continue; }   /* settings page: back to its row */
         if (e & 0x10) break;
         if ((e & 0x20) && !rd) {           /* OK: runs an action row; on a value row it confirms and closes */
             u32 it = gfx_ok && nrows() ? cur_items()[row] : IT_NONE;
@@ -2941,11 +2963,11 @@ static void run_menu(void)
 #ifdef VFLOG
                 it == IT_VFL ||
 #endif
-                it == IT_LL || it == IT_ZOOM || it == IT_ETS || it == IT_WH || it == IT_FOC || (it >= IT_SAVE && it <= IT_BACK)) e |= 0x08; else break;
+                it == IT_LL || it == IT_ZOOM || it == IT_ETS || it == IT_WH || it == IT_FOC || it == IT_ABOUT || (it >= IT_SAVE && it <= IT_BACK)) e |= 0x08; else break;
         }
         if (gfx_ok) {                      /* front dial: tab, up/down: item, rear dial or left/right: value */
             u32 n = nrows();
-            if (fd) { es_on = 0; tab = (u8)((tab + 4 + (fd > 0 ? 1 : 3)) % 4); row = 0; gfx_draw(); }
+            if (fd) { es_on = 0; tab = (u8)(fd > 0 ? (tab + 1 < TABS ? tab + 1 : 0) : tab ? tab - 1 : TABS - 1); row = 0; gfx_draw(); }
             else if ((e & 0x01) && n) { row = row ? row - 1 : (u8)(n - 1); gfx_draw(); }
             else if ((e & 0x02) && n) { row = (u8)(row + 1 < n ? row + 1 : 0); gfx_draw(); }
             else if (((e & 0x0C) || rd) && n) {
@@ -3989,7 +4011,7 @@ static void et_osd(void)
 static int rm_param_wrap(u32 *op);
 static void rm_put_wrap(void *st, u32 *w, u32 off, u32 size, u32 n);
 static int wheel_wrap(u32 *gui, u32 *ev, u32 a2);
-#define NINST 45
+#define NINST 47
 static const char *install_step_tab(u32 n)
 {
     switch (n) {
@@ -4042,6 +4064,10 @@ static const char *install_step_tab(u32 n)
      * it always gives 0 (centre). Without that branch they go the way of an AF lens at MF: Select with the chosen point. */
     /* MakerNote 0x000E (writer 0x4060653C) with manual focus: the camera skips the point and writes 0xFFFE. Without that
      * the selected point is recorded as with AF, and the zoom to the focus point has it in review and playback. */
+    /* Multi-segment metering with manual lenses: 0x403D7878 takes centre-weighted for multi-segment when the lens type is
+     * 0 (M42) or 1 (K/M); and the metering button doesn't offer it then (0x4062AB2C). Both conditions off. */
+    case 45: return patch_word(0x403D789C, 0x0A000004u, 0xE320F000u);
+    case 46: return patch_word(0x4062AB50, 0x03A04001u, 0xE320F000u);
     case 44: return bl_patch(0x4047A1B4, 0x4064BB6Cu, (u32)&lc_wrap);          /* Live View: main face */
     case 43: return patch_word(0x4060656C, 0x0A000030u, 0xE320F000u);
     case 42: return patch_word(0x403D9684, 0x0A000009u, 0xE320F000u);
@@ -4063,7 +4089,7 @@ static const char *install_step_tab(u32 n)
 }
 /* install order: the screen flips (steady progress box), then lowest ISO, the others, and USB last:
  * a cable plugged in earlier would take the camera into USB mode in the middle of the installation */
-static const u8 inst_order[NINST] = { 28, 29, 25, 0, 1, 31, 2, 3, 30, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 26 };
+static const u8 inst_order[NINST] = { 28, 29, 25, 0, 1, 31, 2, 3, 30, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 26 };
 static const char *install_step(u32 n) { return n < NINST ? install_step_tab(inst_order[n]) : 0; }
 
 /* start-up: a progress bar from the module's start to the last patch, then a message for ~3 s */

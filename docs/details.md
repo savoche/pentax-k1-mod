@@ -19,7 +19,7 @@
   factory test command MED_utest (0x409A0544).
 - Patches are installed once the camera has started: at least ~8 s after loading, with the
   status screen or Live View showing. One patch per poll (~0.1 s); the two screen-flip patches (steady progress bar), then lowest ISO go first, the USB patch last (a cable plugged in earlier would interrupt the installation).
-  Nothing installs while the mod menu is open. The *config* tab's patches row shows *waiting* / *installing* /
+  Nothing installs while the mod menu is open. The patches row (setup > about) shows *waiting* / *installing* /
   *installed* (or *stopped N* and the failing step).
 - The module may be split over MENU2…MENU9.BIN (header: part count, chunk size, payload checksum); damaged or
   mixed-up parts give MENU_BAD_PARTS and nothing runs.
@@ -80,7 +80,7 @@
 - EXIF ExposureTime 0x829A and MakerNote 0x12 are set from the code used.
 - Display: every Tv field converts the code with 0x4062C7B4, which reads it at 0x4062C844 (wrapped).
 
-## Focus zoom
+## Zoom to the focus point (zoom to point)
 - Instant review (ImageViewMode, vtable 0x40D6A848): the first zoom from the full view runs op 0xA of
   0x406E5DCC, which sets the centre u16 +0x90/+0x92 to W/2, H/2. At 0x406E5EC4 we branch to our own
   centre and continue at 0x406E5F14 (the renderer clamps it).
@@ -205,6 +205,12 @@
 - The point stays while it is well on the face (4/5 of its half size); it moves when off it, or when an eye has been less than half
   as far from another point for 1 s. Faces are remembered for 3 s for the dial, a chosen one is waited for 10 s.
 
+## Matrix metering with manual lenses
+- 0x403D7878 writes the metering mode in use (item 0x17) from obj+0x280 (0 multi-segment, 1 centre-weighted, 2 spot). With lens type
+  obj+0x244 = 0 (M42) or 1 (K/M) it writes centre-weighted instead of multi-segment: branch at 0x403D789C removed.
+- 0x4062AB2C tells the metering button whether multi-segment is unavailable, yes for the same lens types: 0x4062AB50 (`moveq r4,#1`) removed.
+  The refusals that depend on the exposure mode stay.
+
 ## Text box over the camera's screen
 
 ETTR's Live View text, the start-up progress bar and short messages use one 256×32 box at (24, 56).
@@ -293,7 +299,7 @@ key's sha256. Neither the firmware nor the key is in the page.
   Camera menu (C4 item 25, draw 0x407DD4EC): shows the number (+15, +20, -30); slider marker x = 0x72 + (v+10)*24 (only clamped
   below -10, drawn off the scale/clipped above +10, no table index); the arrows and keys work only while -10 < v < 10 in that direction,
   so an out-of-range value can only be stepped toward 0 by 1 (+15 right: stays, left: +14); MENU cancels, OK keeps it. No crash.
-- Saved lenses list (af adjust tab, row 4). Table read with 0x4063DCE0(S1, u16[100]) (20 entries from S+0x14 slot 0) and
+- Saved lenses list (AF tune > stored values). Table read with 0x4063DCE0(S1, u16[100]) (20 entries from S+0x14 slot 0) and
   0x4063DCC8 (count), after the S1/copy sync; the mounted lens's key via the lens info object as above marks its row. Entry field 4
   is a recency number (0 = oldest; 0x40652658 finds 0 to replace when full), not a position: 0x4063D784 lowers the numbers above the
   entry's own (0x406526A8) and gives it count-1. Field 2 = 1 (0 makes 0x4063DAE0 fall back to the Apply All value).
@@ -324,7 +330,7 @@ key's sha256. Neither the firmware nor the key is in the page.
   4 zoom point at the present focal length (replaces one within 5 %), 5 delete the lens's zoom points, 6 read one.
   AFZOOM.TXT is written 15 s after the last capture at the earliest. Refused during a capture, half-press or AF button.
 
-## USB mode (config tab, setting dial)
+## USB mode (setup tab, setting dial)
 - Setting 0x2B5 (global) = USB Connection: 0 MSC, 1 PTP, the only two values of the camera's menu item (0x409F3B70, values at
   0x409F3B50). Read when USB starts, so with a cable in it has to be plugged in again.
 - 0x40681EC4(gui, event) does what the function dial's position says with the setting dial's clicks; its only call (0x406865F4) is
