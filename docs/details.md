@@ -64,11 +64,15 @@
   3 and up AF. Two readings in a row that don't fit the profile give the red box.
 
 ## Shake Reduction focal length
-- Input Focal Length = setting 0x7E, an index into the camera's 38-entry list (8 ... 2000 mm). The
-  camera menu writes it with 0x4063C0A0(settings, 0x7E, index, slot) (0x408D91BC) on its own settings
-  object, whose pointer is at 0x4126F8C8 (static object 0x4126F8C4); slot = item 0x5E of the store
-  [0x4124FBAC + 0x1C] (as 0x408D6718). Another settings object ([0x4124FBAC + 0xC]) looks the same but
-  writing there has no effect. Set when a profile or zoom step is chosen and when the patches go in.
+- Input Focal Length = setting 0x7E, an index into the camera's 38-entry list (8 ... 2000 mm). EXIF reads it. Written with
+  0x4063C0A0(settings, 0x7E, index, slot); settings pointer at 0x4126F8C8, slot = item 0x5E of the store [0x4124FBAC + 0x1C].
+- The camera menu's line shows the first of 9 recent values (0x4063C098([helper + 0xC], 0)), not the setting. The menu's own routine
+  0x4063C128([helper + 0xC], index) writes both; helper = 0x4124FBAC.
+- Shake Reduction runs on the other processor. It gets the camera's settings as one block (0xA7 bytes at [[helper + 0x18] + 0x88], built by
+  0x405DE59C); byte 0x71 is this focal length in the lens code (table 0x40CC4104). Writing the setting doesn't send it, so the mod calls
+  0x4062687C(helper) once the choice has settled (0.8 s). Its reader on that processor was not found; no other way for the value was.
+- Not done with an AF lens or without a profile. *SR focal length* in the menu is read back from the block.
+- Shutter count: u32 at *[0x4126F8C4 + 0x30] (reader 0x402530D8).
 - Zoom steps: 3 steps for a zoom ratio up to 2, 4 up to 3, 5 up to 6, 6 above; geometric between the
   ends, snapped to the camera's list.
 

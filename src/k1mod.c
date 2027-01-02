@@ -762,8 +762,8 @@ static const u32 pow2_8th[8];
  * Setting 0x7E = index into the camera's 38-entry list. The camera menu writes it at 0x408D91BC with
  * 0x4063C0A0(settings, 0x7E, index, slot), slot = item 0x5E of the store [helper+0x1C] (as
  * 0x408D6718 reads it), on the menu's own settings object. The value reads back unchanged for a
- * while (applied later), and the camera menu line only shows it later, but EXIF FocalLength (and
- * so SR) uses it (body, 2026-12-18). */
+ * while (applied later), and the camera menu line only shows it later, but EXIF FocalLength uses it
+ * (body, 2026-12-18). Shake Reduction gets it another way: see sr_poll(). */
 static const u16 sr_fl[38] = { 8, 10, 12, 15, 18, 20, 24, 28, 30, 35, 40, 45, 50, 55, 65, 70, 75, 85, 100,
                                120, 135, 150, 180, 200, 250, 300, 350, 400, 450, 500, 550, 600, 700, 800,
                                1000, 1200, 1600, 2000 };
@@ -788,17 +788,38 @@ static u32 sr_index(u32 f)              /* nearest entry; ties go to the shorter
             best = i;
     return best;
 }
+#define MS_NOW (*(volatile u32 *)0x41211C58u)
+static u8 sr_want, sr_try; static u32 sr_t;     /* index + 1 to be sent, tries, time of the last change */
 static void set_sr_focal(void)
 {
-    /* the camera menu's settings object (its [this+0x28]); the helper's [+0xC] is another one, and
-     * writing there showed nothing. Static object 0x4126F8C4 (vtable 0x40D83574): +4 = that one. */
+    /* the settings object EXIF reads from (static object 0x4126F8C4: +4); the GUI has its own, see sr_menu() */
     void *st = *(void **)0x4126F8C8u;
     u32 slot, idx;
     if ((u32)st < 0x41200000u || (u32)st >= 0x48000000u || ((u32)st & 3)) return;
     if (cur_lens < 0 || !cur_fl || !st) return;
     idx = sr_index(cur_fl);
     slot = sr_slot();
-    if ((fw_set_get(st, 0x7E, slot) & 0xFF) != idx) fw_set_put(st, 0x7E, idx, slot);
+    if (!af_lens() && (fw_set_get(st, 0x7E, slot) & 0xFF) != idx) fw_set_put(st, 0x7E, idx, slot);
+    if (sr_want != idx + 1) { sr_want = (u8)(idx + 1); sr_try = 0; }
+    sr_t = MS_NOW;
+}
+/* The processor that runs Shake Reduction gets the settings as one block (0xA7 bytes at [[helper+0x18]+0x88], byte 0x71 = this
+ * focal length in the code lenses use, table 0x40CC4104). Writing the setting doesn't send it: the camera builds and sends the block
+ * (0x405DE59C) at switch-on, when its menu closes, when the mode dial moves ... So have it done once the profile has settled. */
+/* The camera menu's line "Input Focal Length" shows the first of its 9 recent values (0x408A4438), not the setting. Its own
+ * routine writes both: 0x4063C128(the GUI's settings object, index). */
+#define fw_fl_recent  ((u32 (*)(u32, u32))0x4063C098)
+#define fw_fl_choose  ((void (*)(u32, u32))0x4063C128)
+static u32 sr_gui(void) { u32 s = *(volatile u32 *)(HELPER + 0xC); return s >= 0x41200000u && s < 0x48000000u && !(s & 3) ? s : 0; }
+static int af_lens(void);
+static int sr_sent(void)                /* index of the focal length last sent, -1: not known */
+{
+    u32 c = *(volatile u32 *)(HELPER + 0x18), b, i;
+    if (c < 0x41200000u || c >= 0x48000000u || (c & 3)) return -1;
+    b = *(volatile u32 *)(c + 0x88);
+    if (b < 0x41200000u || b >= 0xC0000000u) return -1;
+    for (i = 0; i < 38; i++) if (((const u8 *)0x40CC4104u)[i] == *(volatile u8 *)(b + 0x71)) return (int)i;
+    return -1;
 }
 /* zoom profiles: 3 steps for a zoom ratio <= 2, 4 for <= 3, 5 for <= 6, 6 above; log-spaced from end
  * to end, snapped to the camera's list, duplicates dropped (as on the K-3) */
@@ -848,7 +869,7 @@ static const char *iso_apply(void)
     return e;
 }
 
-enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_ETTR, IT_ETD, IT_ETN, IT_ETX, IT_ETS, IT_ETDN, IT_ETMG, IT_SAVE, IT_REST, IT_UNDO, IT_AFSV, IT_AFRS, IT_AFUN, IT_BACK, IT_ETTX, IT_ZOOM, IT_OTH, IT_USB, IT_WH, IT_ETIG, IT_VFL, IT_ETPR, IT_WPOS, IT_WFUN, IT_GRP, IT_FOC, IT_FACE, IT_FNXT, IT_ABOUT, IT_NONE };
+enum { IT_LENS, IT_FOCAL, IT_AV, IT_FZ, IT_PK, IT_CAL, IT_RES, IT_SET, IT_VER, IT_LP, IT_PATCH, IT_LL, IT_ISO, IT_ETTR, IT_ETD, IT_ETN, IT_ETX, IT_ETS, IT_ETDN, IT_ETMG, IT_SAVE, IT_REST, IT_UNDO, IT_AFSV, IT_AFRS, IT_AFUN, IT_BACK, IT_ETTX, IT_ZOOM, IT_OTH, IT_USB, IT_WH, IT_ETIG, IT_VFL, IT_ETPR, IT_WPOS, IT_WFUN, IT_GRP, IT_FOC, IT_FACE, IT_FNXT, IT_ABOUT, IT_SRF, IT_CNT, IT_NONE };
 static void cfg_press(u32 w);
 static u8 es_on;      /* menu: a page is open: 1 ETTR limits, 2 backup, 3 setting dial, 4 stored AF values, 5 about */
 static u8 tab, row, es_row;
@@ -860,6 +881,7 @@ static void vf_press(void);
 #endif
 static void lens_set(int n)            /* choose a lens, -1 = none */
 {
+    if (n < 0) sr_want = 0;              /* no profile: the camera's own Input Focal Length counts */
     lens_sel = n + 1;
     cur_f = n >= 0 ? lenses[n].fmax : 0;
     cur_fl = n >= 0 ? (lenses[n].zmin ? lenses[n].zmin : lenses[n].focal) : 0;
@@ -1279,7 +1301,6 @@ static void cal_clear(void)
     const char *av[4] = { "script_osdclr", "3", "3", 0 };
     fw_osdclr(3, av);
 }
-#define MS_NOW (*(volatile u32 *)0x41211C58u)
 /* Sound as in the shell's AUD_beep (0x4099C554): obj = 0x4049E91C(0x4049E758()), play 0x404EA2C4(obj, 1 = "af").
  * (AUD_stbeep only stops a sound.) Plays only when the sound object is idle. */
 #define fw_aud_get   ((u32 (*)(void))0x4049E758)
@@ -2573,9 +2594,9 @@ static const u8 tab_items[TABS][6] = { { IT_LENS, IT_FOCAL, IT_AV, IT_NONE }, { 
     IT_VFL,
 #endif
     IT_NONE } };
-static const char *const item_name[42] = { "profile", "focal length", "Av exposure", "zoom to point", "focus peaking", "calibrate", "result", "save value", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "max brighten", "ETTR limits", "max darken", "safety margin", "save settings", "restore settings", "undo restore", "save AF values", "restore AF values", "undo AF restore", "backup", "LV text", "zoom points", "default value", "USB mode", "setting dial", "ignore small", "vf log", "protect", "position", "function", "group", "stored values", "point on face", "next face", "about" };
+static const char *const item_name[44] = { "profile", "focal length", "Av exposure", "zoom to point", "focus peaking", "calibrate", "result", "save value", "version", "lens profiles", "patches", "saved lenses", "lowest ISO", "ETTR", "ettr state", "ettr calls", "max brighten", "ETTR limits", "max darken", "safety margin", "save settings", "restore settings", "undo restore", "save AF values", "restore AF values", "undo AF restore", "backup", "LV text", "zoom points", "default value", "USB mode", "setting dial", "ignore small", "vf log", "protect", "position", "function", "group", "stored values", "point on face", "next face", "about", "SR focal length", "shutter count" };
 #define KEYS_HELP "Hold Lock 1.5 s to open. Front dial: tab. Up/down: item. Rear dial or left/right: value. OK: run/confirm. Half-press, MENU, INFO or Lock close."
-static const char *const item_help[42] = {
+static const char *const item_help[44] = {
     "Lens profile from K1\\LENSES.TXT: name in the pictures (EXIF), max aperture, and the Shake Reduction focal length.",
     "Focal length for Shake Reduction and EXIF. Zoom profiles (24-105mm in the name) step through the zoom range.",
     "Av mode with a K/M lens (S profile): the lens stops down to its ring at the release and the shutter time is lengthened.",
@@ -2621,14 +2642,16 @@ static const char *const item_help[42] = {
     "AF Fine Adjustment kept in the camera: per lens, per focal length of a zoom, and the default for all other lenses. OK or right: open.",
     "Viewfinder, AF area Select, good light: while metering, the point nearest to a face (or eye) is chosen, also for manual lenses. Your own point comes back when the face is gone.",
     "",
-    "Version, lens profiles and patch status. OK or right: open." };
+    "Version, shutter count, lens profiles, Shake Reduction focal length and patch status. OK or right: open.",
+    "Focal length for Shake Reduction. AF lens: its own. Other lenses: the lens profile's, about a second after this menu closes; Input Focal Length in the camera's menu follows. Profile none: what is set there.",
+    "How often the shutter was released, from the camera's own counter." };
 #define LL_HELP "Up/down: lens (| = mounted). Left/right or rear dial: value; below -30: delete. OK twice: write. MENU, INFO, Lock: back; half-press: close."
 static const u8 es_items[7] = { IT_ETX, IT_ETDN, IT_ETMG, IT_ETIG, IT_ETTX, IT_NONE };
 static const u8 bk_items[7] = { IT_SAVE, IT_REST, IT_UNDO, IT_AFSV, IT_AFRS, IT_AFUN, IT_NONE };
 static const u8 wh_items[3] = { IT_WPOS, IT_WFUN, IT_NONE };
 static const u8 grp_items[5] = { IT_GRP, IT_LENS, IT_FOCAL, IT_AV, IT_NONE };    /* tab lens with groups in the file */
 static const u8 sto_items[4] = { IT_LL, IT_ZOOM, IT_OTH, IT_NONE };
-static const u8 abt_items[4] = { IT_VER, IT_LP, IT_PATCH, IT_NONE };
+static const u8 abt_items[6] = { IT_VER, IT_CNT, IT_LP, IT_SRF, IT_PATCH, IT_NONE };
 static const u8 *const pages[5] = { es_items, bk_items, wh_items, sto_items, abt_items };
 static const u8 page_it[5] = { IT_ETS, IT_BACK, IT_WH, IT_FOC, IT_ABOUT };      /* the row that opens it */
 static const u8 *cur_items(void) { return es_on ? pages[es_on - 1] : !tab && ngrp ? grp_items : tab_items[tab]; }
@@ -2700,6 +2723,22 @@ static void item_value(u32 id, char *t)
     case IT_VER: { const char *v = "K-1 MOD " K1MOD_VERSION "  fw 2.51"; while (*v) t[i++] = *v++; } break;
     case IT_LP: i = num(nlens, t); { const char *v = " loaded"; while (*v) t[i++] = *v++; }
         if (ngrp) { i += cfg_put(t + i, ", "); i += num(ngrp, t + i); i += cfg_put(t + i, ngrp == 1 ? " group" : " groups"); } break;
+    case IT_SRF: {
+        int k;
+        if (af_lens()) {                 /* the block's value is only for lenses without contacts */
+            zl_lens();
+            if (zl.ser >= 3 && zl.mm) { i = num(zl.mm, t); i += cfg_put(t + i, " mm "); }
+            i += cfg_put(t + i, "(from the lens)"); break;
+        }
+        k = sr_sent();
+        if (k < 0) { t[i++] = '-'; break; }
+        i = num(sr_fl[k], t); i += cfg_put(t + i, " mm");
+        if (sr_want && sr_want != k + 1) { i += cfg_put(t + i, " (soon "); i += num(sr_fl[sr_want - 1], t + i); i += cfg_put(t + i, ")"); }
+        } break;
+    case IT_CNT: {          /* ReleaseCounterInformation: u32 at [0x4126F8C4 + 0x30] (reader 0x402530D8) */
+        u32 p = *(volatile u32 *)0x4126F8F4u;
+        if (p < 0x41200000u || p >= 0x48000000u || (p & 3)) t[i++] = '-'; else i = num(*(volatile u32 *)p, t);
+        } break;
     case IT_PATCH: {        /* "installed  mf A/B sa N" (test counters) or "stopped N ERROR" */
         const char *v = !hooks_on ? (polls < INSTALL_POLLS ? "waiting" : "installing") : inst_err ? "stopped " : "installed";
         while (*v) t[i++] = *v++;
@@ -4361,6 +4400,20 @@ static int wheel_wrap(u32 *gui, u32 *ev, u32 a2)
     }
     return fw_wheel(gui, ev, a2);
 }
+/* function dial turned to a position with a function of ours: say which, and its present value */
+static void wheel_tell(void)
+{
+    static u8 at, n; char t[96]; u32 p = wh_index(fw_fdial((u32)HELPER)), i, f;      /* at = position + 1 */
+    if (p + 1 != at) { if (at) n = 3; at = (u8)(p + 1); return; }      /* not at the start; wait till it rests */
+    if (!n || --n) return;
+    if (p >= 10 || PWR_OFF || (GUI_MODE != 1 && GUI_MODE != 3)) return;
+    f = wh_map[p];
+    if (!f || f >= WH_FN) return;
+    i = cfg_put(t, f == 1 ? "setting dial: nothing" : wh_fname(f));
+    if (f > 1 && wh_it[f] != IT_FNXT) { i += cfg_put(t + i, ": "); item_value(wh_it[f], t + i); }      /* next face: its value would step */
+    t[36] = 0;
+    ov_say(t, polls, 25);
+}
 static void wheel_poll(void)             /* two values: every click changes over, whichever way; a scale follows the wheel */
 {
     static u8 seen;
@@ -4709,6 +4762,19 @@ static void sc_poll(void)            /* every ~10 ms */
     ov_say("SCENE LOG SAVED", polls, 30);
 }
 #endif
+static void sr_poll(void)
+{
+    u32 g;
+    if (!sr_want || MS_NOW - sr_t < 800 || af_lens()) return;          /* an AF lens tells its own focal length */
+    g = sr_gui();
+    if (sr_sent() == sr_want - 1 && (!g || (fw_fl_recent(g, 0) & 0xFF) == sr_want - 1u)) { sr_try = 0; return; }
+    if (sr_try >= 3) return;
+    if (PWR_OFF || (GUI_MODE != 1 && GUI_MODE != 3) || K_HALF || K_AFB || ac_st || rm_try || MS_NOW - shot_ms < 2000) return;
+    sr_try++;
+    set_sr_focal();                      /* Input Focal Length may have been changed in the camera's menu: the profile wins */
+    if (g) { fw_set_sync(g); fw_fl_choose(g, sr_want - 1u); }          /* as the camera's menu does it */
+    fw_af_apply(HELPER);
+}
 int k1poll(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -4733,9 +4799,11 @@ int k1poll(int argc, char **argv)
     }
     lw_poll();
     ov_tick(polls);
+    sr_poll();
     mf_poll();
     rm_poll();
     wheel_poll();
+    wheel_tell();
     et_osd();
     if (polls & 1) zp_poll();
     td_poll();

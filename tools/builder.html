@@ -55,12 +55,12 @@
         delete the two files.</li>
       <li><code>2_mod</code>: when updating, first delete the old <code>K1\MENU*.BIN</code> files on the card (a left-over part
         gives <code>MENU_BAD_PARTS</code>). Copy its contents (<code>script</code> and <code>K1</code>) to the card's root, edit
-        <code>K1\LENSES.TXT</code> (and, optionally, <code>K1\LENSNAME.TXT</code>: names for the af adjust tab's saved lenses list), switch on.
+        <code>K1\LENSES.TXT</code> (and, optionally, <code>K1\LENSNAME.TXT</code>: names for the saved lenses list in the AF tune tab), switch on.
         A small box with a progress bar appears, and after 10-15 s <code>MOD READY</code>.</li>
       <li><code>3_uninstall</code>: script mode off, done the same way as step 1. Or just remove the
         <code>script</code> folder from the card.</li>
     </ol>
-    <p style="margin:12px 0 0"><b>Opening the mod's menu:</b> hold <b>Lock</b> for 1.5 s. The front dial switches tabs (lens, shooting, af adjust, config),
+    <p style="margin:12px 0 0"><b>Opening the mod's menu:</b> hold <b>Lock</b> for 1.5 s. The front dial switches tabs (lens, exposure, focus, AF tune, setup),
       up/down chooses an item, the rear dial or left/right changes it, OK runs an action or confirms and closes; a half-press, MENU, INFO or Lock closes it.</p>
     <p class="small">Use the card in slot 1. Details: <a href="https://github.com/savoche/pentax-k1-mod">github.com/savoche/pentax-k1-mod</a>.
       Use at your own risk; this project is not affiliated with Ricoh Imaging.</p>
@@ -199,7 +199,7 @@ const README = `pentax-k1-mod ${VERSION} for the Pentax K-1 (Mark I), firmware 2
 2_mod
   Updating: first delete the old K1\\MENU*.BIN files on the card (left-over parts: MENU_BAD_PARTS).
   Copy the folders script and K1 to the card's root. Edit K1\\LENSES.TXT for your lenses.
-  Optional: K1\\LENSNAME.TXT, names for the af adjust tab's saved lenses list.
+  Optional: K1\\LENSNAME.TXT, names for the saved lenses list in the AF tune tab.
   Switch on: a small box with a progress bar appears, and after 10-15 s MOD READY.
   The mod's menu: hold Lock for 1.5 s. Front dial = tab, up/down = item,
   rear dial or left/right = value; OK = run/confirm; half-press, MENU, INFO or Lock closes it.
